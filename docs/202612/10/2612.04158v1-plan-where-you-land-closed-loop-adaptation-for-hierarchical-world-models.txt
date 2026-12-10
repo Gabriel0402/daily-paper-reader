@@ -1,0 +1,5208 @@
+Plan Where You Land: Closed-Loop Adaptation for
+Hierarchical World Models
+Jinhao Li1,2,∗, Xinche Zhang2,∗, Shanghong Xie2,3,∗, Annan Wang1, Zirong Ma1, Zhiyuan Ma2, Yixuan
+Liu2, Zhongye Xia2, Tianlin Huo2,†, Sen Song2,†, Xueqiao Han1,†
+1Shenyuan Robotics, 2Tsinghua University, 3Peking University
+∗Equal contribution, †Corresponding author
+Hierarchical latent world models plan long-horizon behaviour by letting a high level propose subgoals
+that a low-level planner pursues.
+Because the high level is trained offline, it learns where the
+demonstrator goes, not where the agent’s own low-level planner lands. We call this mismatch the
+competence gap, prove that offline data cannot identify it once the agent leaves the demonstrations’
+support, and find it in both HWM-style hierarchies and H-JEPA, where subgoals miss the agent’s actual
+landing by 2–210× the high level’s error on held-out demonstrations. We introduce Landing-Aware
+Planning and Adaptation (LAPA), which closes the gap with the agent in the loop: a landing model of
+“world plus my own controller”, learned from a few hundred practice episodes, lets the high level plan
+by where the agent will actually land, and failure attribution, computed from the low-level planner’s
+own prediction, decides which level learns from the practice. A minimal model predicts, and the
+planners’ logs agree, that correcting the high level’s model of the agent beats penalising unreachable
+subgoals or relabelling the high level. Across two families of hierarchical world models with two or
+three levels, sampling- and gradient-based planners and seven domains, LAPA improves on the offline
+hierarchy in seventeen hierarchy–task combinations, by 6 to 52 points within two rounds and including
+released H-JEPA and HWM checkpoints; the same landing model trained on 100k demonstrator
+transitions does not help. On two domains held out until every setting was fixed, attribution chose
+opposite levels to update before any update was evaluated, in both the chosen update helped more
+than the other, and success on the held-out maze rose from 9% to 61%.
+Date: December 2, 2026
+Contact: jh-li23@mails.tsinghua.edu.cn, songsen@tsinghua.edu.cn
+Code: https://github.com/SWF-hao/LAPA
+1
+Introduction
+Latent world models let agents plan from offline data alone: an encoder maps images to latents, an action-
+conditioned predictor rolls them forward, and model-predictive control (MPC) searches for actions whose
+predicted outcome matches a goal image (Zhou et al., 2025a; Sobal et al., 2025; Assran et al., 2025; Maes
+et al., 2026; Nam et al., 2026; Zholus et al., 2026). Planning with a single model degrades quickly with the
+horizon, because prediction errors compound and the search space grows (Yalovetzky et al., 2026; Psenka
+et al., 2026). Hierarchical world models (LeCun, 2022; Zhang et al., 2026b,a; Li et al., 2026) address this
+with a high-level model over temporally abstract macro-actions: the high level proposes latent subgoals and a
+low-level planner pursues them.
+Whether the levels share one latent space (HWM) or learn one each (H-JEPA), and whether they plan by
+sampling or by gradient descent, these hierarchies rest on an assumption that is rarely stated: the high
+level treats the subgoal it predicts as the state the agent will reach. But its transition model is learned
+from the offline trajectories of a different agent, the demonstrator. The agent’s own low-level planner, which
+optimises an imperfect model with a finite sampling budget, reaches different states. We call this mismatch
+the competence gap. HWM itself observes that its subgoals “are not always reachable by the low-level planner”
+and leaves low-level feedback to future work (Zhang et al., 2026b).
+The gap is large, the demonstrations do not reveal it, and it matters for planning. In HWM-style hierarchies
+1
+arXiv:2612.04158v1  [cs.LG]  2 Dec 2026
+
+
+−10
+0
++10 +20 +30
+gain over the offline
+hierarchy (points)
+100k demonstrator
+transitions
+200–600 own
+practice episodes
+(24–80× less data)
+LAPA, two rounds
+(+ low-level update)
+−5
++15
++25
+average
+Push-T
+TwoRoomPointMaze † 2 rooms,
+120 steps
+3 rooms
+2 rooms,
+120 steps
+0
+25
+50
+75
+100
+success rate (%)
++26
++16
++52
++14
++20
++19
+HWM-style on LeWM
+H-JEPA,
+FourRoom
+HWM,
+FourRoom
+offline
+Φ, demo data
+Φ, practice
+LAPA, two rounds
+(a)
+Same landing model Φ, trained on:
+(b)
+Figure 1 A few hundred practice episodes beat 100k demonstrator transitions. (a) The same landing model Φ lowers success
+by 5 points on average when trained on 100k demonstrator transitions, and raises it by 15 when trained on 200–600 of
+the agent’s own practice episodes (24–80× fewer transitions), in all six settings of (b); two rounds of LAPA raise it by
+25. (b) Success per setting; numbers: gain of LAPA over the offline hierarchy (gray), in points. Mean ± s.e. over three
+seeds or released checkpoints; †held out until every setting was fixed.
+on LeWM (Maes et al., 2026) and in the end-to-end H-JEPA alike, the subgoals miss where the agent
+actually lands by far more than the high level errs on held-out demonstrations, by more than two orders
+of magnitude on PointMaze, and a landing model fit on the demonstrator data does not reduce the miss
+(Sec. 5.2). Proposition 1 explains why: beyond the demonstrations’ support, offline data does not in general
+identify where the agent lands. Proposition 2 shows that the resulting planning error accumulates over the
+horizon.
+Our key observation is that the agent’s own practice reveals the gap, and that every hierarchical MPC already
+computes what is needed to use it. Each executed segment records the subgoal it was given, what the low-level
+planner expected to achieve, and where the agent actually landed. From these records, Landing-Aware Planning
+and Adaptation (LAPA) (i) learns a landing model Φ of “world plus my own controller” and lets the high level
+plan through it (Fig. 2b); (ii) uses failure attribution to assign each missed subgoal to the high level when the
+shortfall that the low-level planner itself predicted dominates the miss (a competence failure), or to the low
+level when its model’s error on the executed actions dominates (a dynamics failure; Fig. 2a); and (iii) routes
+the data to the corresponding level and re-collects it with the updated planner (Fig. 2c). A minimal model
+(Proposition 3) explains why correcting the high level’s model of the agent beats both penalising unreachable
+subgoals and re-training the high level on agent data: commanding and predicting must be decoupled.
+We test LAPA on two families of hierarchies that differ in latent structure, training and planner: HWM-style
+hierarchies on LeWM in five simulated domains, two of which we held out until every setting was fixed, and
+the released H-JEPA (Zhang et al., 2026a) and HWM checkpoints with two and three levels, to which the rule
+applies recursively. Across seven domains, LAPA improves on the offline hierarchy in seventeen combinations
+of hierarchy and task set, by 6 to 52 points within two rounds (Fig. 1, Table 2): it doubles success on Push-T
+(24%→50%), lifts the three-level H-JEPA from 51% to 93%, and raises a held-out maze from 9% to 61%. The
+gains come from the agent’s own data: the same models trained on demonstrator data do not achieve them.
+On the two held-out domains, attribution selected opposite levels to update before any update was evaluated,
+and in both the selected update helped more than the other. Our contributions are:
+• The competence gap: a formalisation with a non-identifiability result for offline data, a planning-error
+bound and a minimal model of why correcting the high level beats penalising or relabelling subgoals
+(Sec. 3), and measurements showing that the gap is large in two families of hierarchies (Sec. 5.2).
+• LAPA: landing-aware planning through a landing model Φ, and adaptation guided by a free failure
+attribution of each missed subgoal that routes practice to the level that should learn, using only quantities
+that a hierarchical MPC already computes (Sec. 4).
+2
+
+
+a Failure Attribution
+fH
+Φ(z ,c)
+t
+estimated landing
+Execute π for T steps
+L
+zt
+subgoal
+sub
+c= z
+= f (z ,u)
+H
+t
+term
+z
+real
+z
+actual landing
+p
+e
+m
+LATENT ERRORS
+Planned miss
+term
+2
+p= ‖ z
+−c‖
+Model error
+real
+term
+2
+e= ‖ z
+−z
+‖
+Total miss
+real
+2
+m= ‖ z
+−c‖
+b Landing-aware Planning
+Offline assumption
+z
+= c
+k+ 1
+k
+LAPA
+z
+= Φ(z ,c )
+k+ 1
+k
+k
+c = f (z ,u )
+k
+H
+k
+k
+fH
+c0
+Φ
+fH
+c1
+Φ
+fH
+c2
+Φ
+z0
+z1
+z2
+z3
+zg
+state
+Roll forward from each predicted landing.
+Score trajectory
+EXECUTE FIRST SUBGOAL
+c = f (z ,u )
+π
+0
+H
+t
+L
+0
+Command
+Low-level prediction
+Predicted landing
+Actual landing
+Goal
+c Closed-loop Adaptation
+Collect Practice
+Execute subgoals and observe outcomes
+D←D
+Dr
+Attribute failures
+m> τ
+Competence
+Dynamics
+p> e
+e≥p
+Refit landing Φ
+Adapt low-level M
+Train on all accumulated practice
+D
+Re-collect
+Figure 2 How LAPA learns from the agent’s own practice. (a) Failure attribution. The high level commands a subgoal
+c, the low level predicts that it will end at ˆzterm, and the agent lands at zreal. The larger of the planned miss p
+and the model error e tells whether a failed segment is a competence or a dynamics failure; Φ estimates the landing.
+(b) Landing-aware planning. The high level still commands ck = fH(zk, uk) but rolls forward from the landings that Φ
+predicts, scores the trajectory against the goal zg, and sends the first subgoal (or the goal, if one segment suffices) to
+the low level. (c) Closed-loop adaptation. The practice Dr of round r joins the log D. Competence failures call for
+refitting Φ and dynamics failures for adapting the low-level model M, each when its share of the round’s failures is
+large enough (Sec. 4); the selected models train on all practice so far, and the updated planner collects the next round.
+• Evidence for the mechanism: planning through Φ changes the commanded subgoals as the minimal
+model predicts (Sec. 5.3); attribution selects an update that helps, including on two held-out domains
+(Secs. 5.4–5.5); and practice should be re-collected by the current planner (Sec. 5.4).
+2
+Related Work
+LAPA sits where three lines of work meet: latent world models and their adaptation, hierarchies with subgoals
+that may be unreachable, and models of an agent’s own closed loop. App. C extends this section.
+Latent world models and their adaptation.
+DINO-WM (Zhou et al., 2025a) plans on frozen DINOv2 features;
+PLDM (Sobal et al., 2025) and LeWM (Maes et al., 2026) train JEPA world models end-to-end from reward-
+free offline data (Zhao et al., 2026; Wang et al., 2026c; Cui et al., 2026); V-JEPA 2-AC (Assran et al., 2025)
+plans manipulation with a video-pretrained encoder (Kuhn et al., 2026). Test-time and sim-to-real adaptation
+adapt a flat model’s dynamics (Wang et al., 2026a; Levy et al., 2026); LAPA adapts a hierarchy, and failure
+attribution decides which level.
+Unreachable subgoals: relabel, penalise or predict.
+HWM (Zhang et al., 2026b) plans in a latent space shared
+by both levels; H-JEPA (Zhang et al., 2026a) learns a separate latent space per level end-to-end; both train
+the high level offline. Hierarchical RL handles unreachable subgoals by relabelling high-level actions with
+what the low level achieved (Nachum et al., 2018; Levy et al., 2019), adjacency constraints (Zhang et al.,
+2020), value-based reachability (Eysenbach et al., 2019; Nasiriany et al., 2019) or the worker’s imagined
+returns (Hafner et al., 2022; Vezhnevets et al., 2017); offline goal-conditioned RL uses latent subgoals as
+high-level actions (Park et al., 2023). These methods learn reachability jointly with the low-level policy
+through RL. We keep a planning hierarchy with frozen pretrained models, learn the agent’s closed loop from a
+few hundred practice episodes, and show that predicting where the agent lands beats penalising or relabelling
+subgoals (Prop. 3, Sec. 5.3).
+3
+
+
+Models of the closed loop and of the agent’s own distribution.
+Option models predict the outcome of executing
+a temporally extended behaviour (Sutton et al., 1999; Precup, 2000); Φ is an option model whose option is
+the agent’s own MPC, learned from its executions. Planners exploit model errors away from the training
+data (Lambert et al., 2020; Chua et al., 2018; Janner et al., 2019; Talvitie, 2017), and DAgger-style aggregation
+counters this by training on the states the current policy visits (Ross et al., 2011; Ross and Bagnell, 2012).
+LAPA applies both ideas inside a hierarchy: Φ models the closed loop for the high level, and re-collected
+practice keeps the low-level model accurate where its planner goes (Sec. 5.4).
+3
+The Competence Gap
+Two-level latent MPC.
+An encoder E maps an observation o to a latent z ∈Z ⊂Rd, and a low-level world
+model M predicts the latent after an action sequence. Given a target latent ˆz, the low-level controller πL runs
+a planner, e.g. the cross-entropy method (CEM) or gradient descent (Psenka et al., 2026), over a segment of T
+steps to minimise ∥M(zt, a1:T ) −ˆz∥2, executes the result and lands at zreal = E(ot+T ). The high level has a
+macro-action encoder and a predictor fH(z, u) of the latent one segment after macro-action u ∈Rm; both are
+fit on offline trajectories. At each replanning step the high level searches u0:K−1 to minimise mink∥zk −zg∥2
+under a high-level transition model, sends the first subgoal c = ˆzsub = fH(zt, u0) to the low level (or the
+goal itself if the best plan reaches it within one segment), executes one segment, and replans. HWM-style
+planners (Zhang et al., 2026b) use the transition model zk+1 = fH(zk, uk). When the high level has its own
+latent space, as in H-JEPA (Zhang et al., 2026a), subgoals, landings and every quantity below live in that
+latent, and the low level’s predicted outcome is encoded into it.
+The closed loop.
+Executing a command ˆz from z with πL induces a landing distribution
+PL(z′ | z, ˆz) =
+R
+T (z′ | z, a1:T ) πL(da1:T | z, ˆz),
+(1)
+an option model (Sutton et al., 1999) whose option is the agent’s own MPC; T denotes the environment’s
+segment dynamics in latent space. We write φ(z, ˆz) = E[z′ | z, ˆz] for its mean and define the competence
+gap of a command as ∆(z, u) = φ
+ z, fH(z, u)
+
+−fH(z, u). HWM-style planning assumes ∆≡0: the agent
+lands on every subgoal. Because fH is fit to demonstrator data, it describes where the demonstrator goes
+under u; whether the agent’s planner can follow is a property of πL, not of the data. We measure the landing
+error ℓ= E∥zreal −ˆzsub∥2 on the agent’s own segments, a mean squared gap plus the landing’s dispersion
+(App. D.4), and compare it with fH’s error on held-out demonstrator transitions.
+Offline data need not reveal the gap.
+The landing kernel depends on how the environment responds to the
+actions the agent’s controller chooses. Where these leave the support of the demonstrations, offline data is
+silent about it.
+Proposition 1 (Non-identifiability). Let the offline dataset D be drawn from a start distribution, a demon-
+strator policy and dynamics T , unrestricted outside the support S of the data’s state-action distribution, and
+let the controller πL be any function of D (e.g. CEM on a model trained on D). Suppose that from some
+(z, ˆz), πL chooses with positive probability action segments whose state-action pairs lie outside S. Then there
+are dynamics T1̸ = T2 that induce the same distribution of D but landing means φ1(z, ˆz)̸ = φ2(z, ˆz), and every
+estimator ˆφ computed from D satisfies maxi Ei∥ˆφ(z, ˆz) −φi(z, ˆz)∥≥1
+2∥φ1(z, ˆz) −φ2(z, ˆz)∥.
+The proof (App. D) changes T only off the data support: the data, πL and ˆφ stay the same, but the landing
+moves. The agent’s own segments, in contrast, are samples from PL, so for a fixed controller regressing zreal
+on (z, ˆz) estimates φ consistently. Section 5.2 measures the gap and tests this prediction.
+Planning through the closed loop.
+Let a landing model Φ ≈φ replace the HWM assumption inside the
+high-level rollout, zk+1 = Φ
+ zk, fH(zk, uk)
+
+. For a plan U = u0:K−1 let J(U) be the cost of the terminal latent
+of the mean recursion ¯zk+1 = φ
+ ¯zk, fH(¯zk, uk)
+
+, and ˆJΦ(U), ˆJH(U) the costs predicted by the two rollouts.
+Proposition 2 (Planning error). Assume the step z 7→φ(z, fH(z, u)) is L-Lipschitz for every u, the cost
+is β-Lipschitz on the reachable set, and ∥Φ −φ∥≤ε on the set Q of state-command pairs that rollouts of
+4
+
+
+candidate plans query. Then for every plan, with SK = P
+k<K Lk,
+ ˆJΦ(U) −J(U)
+ ≤β ε SK,
+ ˆJH(U) −J(U)
+ ≤β P
+k<K LK−1−k∥∆(ˆzH
+k , uk)∥,
+where ˆzH
+k is the HWM-predicted latent. Hence a plan that minimises ˆJΦ up to δ is within 2βεSK + δ of the
+best plan.
+The bound asks Φ to be accurate only where rollouts query it, which is where practice collected by the current
+planner puts the data (App. D states its scope).
+Correcting versus penalising.
+A tempting alternative keeps the HWM transition and penalises subgoals
+the agent is predicted to miss, as reachability-aware hierarchies do (Eysenbach et al., 2019; Nasiriany et al.,
+2019; Zhang et al., 2020); another re-trains fH on the agent’s own transitions, as HIRO relabels high-level
+actions (Nachum et al., 2018).
+A minimal model shows why neither substitutes for Φ.
+Let the agent
+systematically undershoot, φ(z, ˆz) = z + α(ˆz −z) with α ∈(0, 1), let commands be feasible within radius R of
+z, and let the goal lie at distance D with D ≤αR.
+Proposition 3 (Correct, do not penalise). With one segment per replanning step and each planner executing
+the command that minimises its own predicted cost, the distance to the goal after the segment is (i) 0 when
+planning through Φ = φ, which commands the point z +(zg −z)/α beyond the goal; (ii) (1−α)D for the HWM
+planner, which commands zg; (iii)
+ 1 −
+α
+1+λ(1−α)2
+
+D > (1 −α)D for HWM with a miss penalty λ κ(z, ˆz),
+κ = E∥z′ −ˆz∥2, λ > 0, which commands a point short of the goal; and (iv) (1 −α)D for a high level re-trained
+on the agent’s transitions and used both to command and to predict, whose commands now undershoot again.
+Part (i) governs the subgoal segments; on the final segment our planner, like HWM’s, hands over zg itself
+(Remark 3). The model predicts the signatures tested in Sec. 5.3: Φ commands farther subgoals, a miss
+penalty timid ones, and a relabelled fH commands what it predicts, so commanding and predicting must be
+decoupled. Φ only needs a shortfall to be systematic, whether it lies in the low level’s plan or in its model’s
+error; the attribution below separates the two.
+Failure attribution.
+For each executed segment, the low-level planner already computes its predicted terminal
+latent ˆzterm = M(zt, a⋆
+1:T ). Define the miss m = ∥zreal −c∥2, the planned miss p = ∥ˆzterm −c∥2 and the model
+error e = ∥zreal −ˆzterm∥2 (Fig. 2a). By the triangle inequality,
+√p −√e
+ ≤√m ≤√p + √e,
+(2)
+so the larger deviation accounts for at least half of the miss distance. A missed segment (m > τ) is a
+competence failure if p > e, i.e. the shortfall was mostly in the plan the low level chose, and a dynamics failure
+otherwise, i.e. the model’s error on the executed actions dominates. We use the labels to predict which update
+will help and test this prediction in every domain (Secs. 5.4 and 5.5; App. D.7 discusses what they do and do
+not establish). Both quantities are by-products of MPC, so attribution costs nothing at deployment.
+4
+Landing-Aware Planning and Adaptation
+The analysis suggests LAPA: let the agent practise, learn its closed loop from its own segments, plan through
+it (landing-aware planning), and use failure attribution to decide which level to update (adaptation). We
+describe what the agent logs, what it learns, how the learned models are used at test time, and how attribution
+routes the data; Alg. 1 summarises one round.
+Practice and logging.
+The agent practises on training tasks, disjoint from the evaluation tasks, with its
+current planner, and adds (zt, c, ˆzterm, zreal, a⋆) of every segment to its log D. No rewards, labels or additional
+demonstrations are needed.
+5
+
+
+Algorithm 1 One Round of LAPA
+Require: offline fH, M; Φ (gθ ≡0 at round 0); log D
+1: for each practice episode on a training task do
+2:
+while goal not reached and budget left do
+3:
+u⋆←high-level planner (CEM or gradient) under (4)
+4:
+c ←fH(zt, u⋆
+0) {or zg if one segment suffices}
+5:
+a⋆←low-level planner with M; ˆzterm ←M(zt, a⋆)
+6:
+execute a⋆; add (zt, c, ˆzterm, zreal, a⋆) to D
+7:
+end while
+8: end for
+9: shares rH, rL of this round’s failed segments (m > τ) by (2)
+10: if rH ≥ρH then refit Φ on D
+11: if rL ≥ρL then adapt M on D + demos
+Learning where the agent lands.
+The landing model Φ predicts where the agent lands when it commands a
+subgoal,
+Φ(zt, c) = c + gθ
+ [zt, c, c −zt]
+
+,
+(3)
+where gθ is a three-layer MLP (1024 units) whose last layer is zero-initialised, so that an untrained Φ is exactly
+the HWM assumption and only the correction is learned. We train five members on bootstrap resamples with
+squared error to zreal, add hindsight pseudo-labels (zt, zreal) 7→zreal (had the agent aimed where it landed, it
+would have landed there; App. D.5), and use the ensemble mean.
+Landing-aware planning.
+At test time the high level plans in the closed-loop dynamics
+zk+1 = Φ(zk, ck),
+ck = fH(zk, uk),
+(4)
+with the same cost (Fig. 2b). It still commands subgoals through fH but judges them by where the agent will
+land, so it can command farther subgoals when the agent systematically falls short (Prop. 3). fH, M and E
+are unchanged.
+Low-level adaptation.
+To reduce dynamics failures we fine-tune the predictor and action encoder of M
+on practice segments with the T-step open-loop latent rollout loss that the planner relies on, mixing in
+demonstrator windows 1:1 to limit forgetting. The encoder E stays frozen, so latents keep their meaning for
+fH and Φ.
+Failure attribution and routing.
+After each practice round, attribution selects the level(s) to update (Fig. 2c):
+with rH and rL = 1 −rH the shares of competence and dynamics failures among the round’s failed segments,
+Φ is refit if rH ≥ρH and the low level is adapted if rL ≥ρL; the two gates are independent, so both can fire.
+With more levels the rule recurses: dynamics failures at an interface pass the data to the hierarchy below.
+The updated planner collects the next round, and the selected models are refit on all data so far, so that the
+low-level model is trained on the states its own planner visits (Ross and Bagnell, 2012); Φ fit on pooled rounds
+then targets a mixture of the controllers’ landing kernels (App. D.6). We set ρH = 5% and ρL = 50% on the
+three development domains (Push-T, Cube, TwoRoom) and use them unchanged on the held-out domains
+(Scene, PointMaze) and on the released H-JEPA and HWM checkpoints, which were added afterwards. To
+test whether attribution predicts which update helps, we nevertheless evaluate every update in every domain.
+What LAPA needs.
+No rewards are used, and E and fH stay frozen. Beyond the offline data, each round
+needs a few hundred practice episodes on training tasks; attribution reuses ˆzterm, which the low-level planner
+computes anyway. At test time, Φ adds one small MLP evaluation per step of every high-level rollout, about
+40% more planning time per replanning step on Push-T with the five-member ensemble (App. L).
+6
+
+
+5
+Experiments
+Neither the gap nor LAPA assumes a particular world model, latent structure or planner, so we test both on
+two families of hierarchies that differ in all three, with one protocol. We ask four questions. Is the gap real,
+and do the demonstrations reveal it (Sec. 5.2)? Does planning through Φ close it, and do the alternatives
+that Proposition 3 rules out fail as predicted (Sec. 5.3)? Does attribution tell which level to update, and
+must practice data come from the current planner (Sec. 5.4)? Does attribution predict which update helps on
+domains held out until the method was fixed (Sec. 5.5)?
+5.1
+Setup
+Two families of hierarchies.
+HWM-style hierarchies on LeWM share one latent space between the levels.
+The low level is a LeWM world model (Maes et al., 2026) with LeWM’s CEM planner under its public protocol
+(300 samples, 30 iterations, 30 elites; a segment is T = 25 steps); the high level follows HWM (Zhang et al.,
+2026b): a macro encoder maps a segment’s actions to u ∈R8, fH is a residual MLP trained offline on free
+three-segment rollouts, and it plans with CEM over K = 6 macro-actions (App. F). H-JEPA (Zhang et al.,
+2026a) learns a separate latent space per level end-to-end (the level-2 latent encodes level-1 latents), acts at
+level 2 through 4-dimensional latent macro-actions, and plans by gradient descent at both levels; a segment is
+one level-2 step (10 environment steps). We use its three released two-level checkpoints per domain with their
+planners and evaluation configuration unchanged and add only Φ, attribution and low-level adaptation, all in
+the level-2 latent in which subgoals are commanded (App. J). We also use the released HWM checkpoints
+(one latent space for all levels) on FourRoom and Cube, and the three-level checkpoints of both on FourRoom.
+Domains.
+For the LeWM family, three development domains, on which we designed the method and set
+every hyperparameter and both routing thresholds: Push-T (Chi et al., 2023), OGBench Cube (Park et al.,
+2025) and TwoRoom (Sobal et al., 2025), with the released LeWM models and data; and two held-out domains,
+added afterwards: OGBench Scene (long multi-object tasks) and PointMaze (medium maze), with our own
+data and LeWM models (App. A). For the released checkpoints, FourRoom (a point agent in four rooms
+whose doors may be closed), Push-T, AntMaze and Cube, with new tasks from the released generators: on
+FourRoom the official two-room distribution with its budget (210 steps) and with one planning horizon (120
+steps), and three-room tasks behind a closed door (240 steps); on Push-T, AntMaze and Cube the official
+distributions and budgets (90, 350 and 30 steps). The experiments on released checkpoints started after every
+setting had been fixed.
+Protocol and reporting.
+For the LeWM family, a task starts from a state of a held-out episode and uses the
+state G steps later as the goal, with a budget of 2G steps; each of three high-level models (seeds 0–2) runs
+LAPA on its own from 600 practice episodes per round (400 on TwoRoom), and every method is evaluated
+with each of them on the same 250 held-out tasks per goal offset with shared CEM random streams. For
+released models, the three checkpoints play the role of the seeds, a round has 200 practice episodes (400 on
+Push-T, 600 on Cube), and every method runs on the same 100 tasks per set. We report success averaged
+over the three seeds and test paired differences over tasks; tables mark the differences with p < 0.05, error
+bars in figures are s.e. over the three seeds unless a caption says otherwise, and App. G and App. H give
+confidence intervals and p-values for every comparison.
+5.2
+Is the gap real, and do the demonstrations reveal it?
+The subgoals miss where the agent lands by far more than the high level errs offline, and a landing model fit on
+the demonstrator data does not reveal the miss. We compare the high level’s error on held-out demonstrator
+transitions with how far its subgoals are from where the agent actually lands on held-out tasks (Table 1). In
+every domain and in both families the second is far larger: from 2.3× on TwoRoom to 210× on PointMaze in
+the LeWM family, and 3–4× for H-JEPA, whose high level has its own latent space and planner. On Cube,
+Scene and PointMaze, the subgoal predicts the landing worse than assuming that the agent does not move at
+all. Consistent with the distribution-shift argument of Proposition 1 and Remark 1, a landing model fit on
+the demonstrator data does not reveal the gap: Φ trained on 100k demonstrator transitions, which supervise
+it only on the demonstrator’s own commands and not on those the agent’s planner issues, leaves the LeWM
+7
+
+
+Table 1 The gap, and what offline data cannot fix. Squared latent error on held-out tasks, mean over seeds; the agent rows
+of a block use the same segments (high level: segments that pursued a subgoal). A segment is 25 steps for the LeWM
+family and 10 steps (one level-2 step) for H-JEPA, whose high level is measured in its own level-2 latent and whose low
+level in the level-1 latent.
+HWM-style on LeWM
+H-JEPA
+Push-T Cube TwoRoom Scene PointMaze FourRoom
+High level: where does one segment land?
+Demonstrator transitions, fH
+14.6
+9.3
+50.9
+6.5
+1.3
+2.1
+Agent segments, fH subgoal
+80.7
+255
+117
+110
+271
+6.8
+ratio agent / demonstrator
+5.5×
+27.5×
+2.3×
+16.8×
+210.2×
+3.2×
+no motion (zt)
+122
+101
+302
+68.7
+222
+44.3
+Φ, 100k demonstrator pairs
+80.6
+255
+118
+110
+271
+5.7
+Φ, agent practice (ours)
+54.5
+92.0
+91.3
+56.9
+106
+3.8
+Low level: one-segment error of M
+Demonstrator actions
+13.9
+8.3
+28.0
+7.6
+1.2
+1.7
+Agent actions
+48.4
+242
+124
+106
+80.5
+7.4
+M adapted, demonstrator data
+40.6
+238
+114
+101
+79.5
+6.4
+M adapted, agent data
+32.9
+73.6
+76.5
+41.0
+6.6
+3.6
+family’s landing error unchanged and removes only a small part of H-JEPA’s, whereas Φ trained on a few
+hundred practice episodes reduces it in every domain. The low level shows the same pattern: its error on the
+agent’s own actions is 3.5–69× its error on demonstrator actions, and only adaptation on agent data reduces
+it; landings imagined by running the planner inside the offline model inherit this error where it dominates the
+misses (Remark 1, App. K.3).
+5.3
+Does planning through Φ close the gap?
+Planning through Φ learned from practice raises success; the same Φ learned from demonstrations does not. We
+keep the hierarchy, the tasks and the planners’ random streams fixed and change only the high level’s transition
+model, from fH to Φ applied after fH (Eq. (4)). Planning through Φ learned from practice improves success
+on Push-T, TwoRoom and PointMaze and for the released H-JEPA and HWM checkpoints on FourRoom
+(Fig. 1, Table 2); on Push-T at the longest horizon it raises success from 24% to 37%. The gain comes from
+the agent’s data, not from an extra model: Φ trained on 100k demonstrator transitions does not help in any
+setting of Table 2, and on TwoRoom and on the FourRoom tasks with a budget of one planning horizon it
+lowers success.
+The alternatives fail as Proposition 3 predicts.
+Penalising subgoals with a learned predictor κ of the miss
+lowers success on Push-T and TwoRoom. Re-training fH on the agent’s relabelled transitions does not help
+on Push-T or Cube; on TwoRoom it helps as much as Φ (80.4% each; App. H.4). The planners’ own logs
+show why (Fig. 3): planning through Φ commands subgoals 47% farther from the current latent and makes
+32% more progress toward the goal per segment; the miss penalty commands shorter subgoals and makes less
+progress; the relabelled high level and Φ from demonstrator data behave like the offline hierarchy. This is the
+ordering of the undershoot model: Φ knows that the agent falls short and aims beyond, κ knows only that it
+falls short and retreats, and a relabelled fH predicts the landing but then commands it, so the agent falls
+short again.
+5.4
+Which level should learn, and from which data?
+Attribution selects an update that helps.
+Attribution of round-0 practice splits the failed segments very
+differently across domains (Fig. 4a): competence failures make up between a quarter and a half of them on
+Push-T, about a tenth on TwoRoom and at most 1% on Cube, for every seed and threshold τ (App. H.5).
+With ρH = 5% and ρL = 50%, LAPA therefore updates both levels on Push-T and TwoRoom and only the
+low level on Cube. To test this choice, we evaluate every update in every domain. The gain of Φ grows with
+the share of competence failures (Fig. 5); on Cube, Φ does not help, while the low-level update does. On
+8
+
+
+Table 2 Success (%) across hierarchies and domains. One row per hierarchy and task set: the LeWM family at its longest
+goal offset G (budget 2G; 250 held-out tasks; App. H.1 gives every offset), the released H-JEPA and HWM checkpoints
+with the step budget in the G column (100 new tasks); mean over three seeds or checkpoints. Offline: the hierarchy as
+trained offline (released checkpoints: the official planner); Flat: its low-level planner alone. Φ, demo / agent: planning
+through Φ learned from 100k demonstrator transitions or from round-0 practice; Low level, agent: low-level adaptation
+on practice. Routed: the levels that attribution of round-0 practice selects (H: Φ, L: low level; with three levels, M: the
+middle level’s Φ, and the Φ columns are the top level’s; a slash separates seeds that differ), which LAPA updates in
+Round 1; Round 2 repeats Alg. 1 on practice re-collected by the round-1 planner. +/−: better/worse than Offline;
+∗: better than the same update from control data (demonstrator data; for Round 2, as much round-0 data); paired
+permutation tests over tasks, p < 0.05. Bold: best per row; –: not run. †Held out until the method and the routing
+rule were fixed.
+Hierarchy
+Domain
+G
+Flat
+Offline
+Φ, demo
+Φ, agent
+Low level, agent
+Routed
+Round 1
+Round 2
+HWM-style
+on LeWM
+Push-T
+150
+9.6
+24.1
+21.2
+36.7+∗
+28.1+
+H+L
+42.8+
+50.0+
+Cube
+150
+15.6
+18.9
+20.8
+19.5
+23.6+
+L
+23.6+
+25.5+
+TwoRoom
+100
+10.0
+73.2
+67.3−
+80.4+∗
+78.9+∗
+H+L
+86.3+
+89.2+∗
+Scene†
+150
+18.0
+27.7
+26.8
+30.8∗
+38.0+∗
+L
+38.0+
+35.1+
+PointMaze†
+150
+5.6
+9.2
+9.7
+46.5+∗
+9.2
+H
+46.5+
+61.2+∗
+H-JEPA,
+2 levels
+FourRoom, 2 rooms
+210
+35.0
+82.0
+83.7
+86.3+
+84.7
+H+L
+84.7
+88.0+∗
+FourRoom, 2 rooms
+120
+12.0
+69.7
+62.7−
+80.0+∗
+78.3+
+H+L
+80.7+
+83.7+
+FourRoom, 3 rooms
+240
+0.0
+24.0
+19.7
+35.0+∗
+22.0
+H+L
+33.0+
+44.3+∗
+Push-T
+90
+40.3
+44.0
+42.7
+38.3
+52.7+∗
+H+L/L
+53.7+
+46.3
+Cube
+30
+32.3
+38.0
+35.7
+38.3
+41.0
+L
+41.0
+47.0+
+AntMaze
+350
+25.0
+35.3
+36.7
+29.3
+43.0+∗
+L
+43.0+
+41.7+
+HWM,
+2 levels
+FourRoom, 2 rooms
+120
+12.0
+57.7
+49.3−
+70.3+∗
+69.0+
+H+L/L
+70.3+
+77.0+∗
+Cube
+30
+32.3
+46.3
+48.0
+36.3−
+56.0+∗
+L
+56.0+
+54.0
+H-JEPA,
+3 levels
+FourRoom, 2 rooms
+120
+12.0
+51.3
+–
+74.0+
+89.7+
+L/M+L
+87.0+
+92.7+
+FourRoom, 3 rooms
+240
+0.0
+75.7
+–
+66.0−
+86.0+
+L/M+L
+84.7+
+88.7+
+AntMaze
+350
+25.0
+67.3
+–
+41.0−
+74.7+
+L
+79.3+
+81.0+
+HWM, 3 levels
+FourRoom, 2 rooms
+120
+12.0
+69.0
+–
+85.0+
+93.3+
+L/M+L
+92.0+
+91.7+
+0
+50
+100
+150
+median squared latent distance
+HWM-style
++ miss penalty κ
++ relabelled fH
++ Φ, demonstrator data
++ Φ, agent data (ours)
+97
+74
+93
+93
+143
+(a) Commanded subgoal distance
+0
+5
+10
+15
+20
+mean latent progress to goal
+15.3
+11.4
+14.2
+14.2
+20.2
+(b) Progress per segment
+0
+10
+20
+30
+40
+held-out success, G = 150 (%)
+24.1
+15.1
+22.9
+21.2
+36.7
+(c) Success
+Figure 3 Planning through Φ aims farther and gets farther, as Proposition 3 predicts. Push-T, G=150: (a) how far the
+commanded subgoal lies from the current latent, (b) progress toward the goal per segment, (c) success. The miss
+penalty does the opposite, and relabelling fH or learning Φ from demonstrator data changes little.
+Push-T the two updates are complementary: Φ reduces competence failures, low-level adaptation reduces
+dynamics failures but turns some of them into competence failures, and together they raise success at G=150
+from 24% to 43% in one round.
+The rule transfers to the released checkpoints unchanged. On FourRoom, 20–47% of H-JEPA’s failed round-0
+segments are competence failures, so both levels are updated, and on three-room tasks Φ alone helps only the
+checkpoint with the largest competence share, as Fig. 5 predicts. On Push-T, AntMaze and Cube, competence
+failures are rare, so the rule updates only the low level (except for one Push-T checkpoint); the low-level
+updates help (H-JEPA on Cube only after the second round), whereas Φ alone does not (Table 2, App. J).
+Three levels.
+In the released three-level checkpoints, competence failures make up at most 1.8% of the failed
+top-level segments, so round 1 leaves the top level and adapts the low level. This raises one-horizon success
+9
+
+
+0
+25%
+50%
+75%
+100%
+share of executed subgoal segments
+HWM-style
++ Φ (agent)
++ low level
+LAPA, round 2
+HWM-style
++ low level (round 1)
+LAPA, round 2
+HWM-style
++ both (round 1)
+LAPA, round 2
+HWM-style
+LAPA, round 2
+HWM-style
+LAPA, round 2
+19%
+29%
+11%
+33%
+29%
+16%
+17%
+20%
+94%
+88%
+83%
+44%
+43%
+43%
+66%
+54%
+64%
+26%
+38%
+38%
+Push-T (G = 150)
+Cube (G = 150)
+TwoRoom (G = 100)
+Scene (G = 150)
+PointMaze (G = 150)
+(a) Why do subgoal segments fail?
+reached
+competence failure
+dynamics failure
+0
+1
+2
+3
+4
+practice rounds of LAPA
+0
+25
+50
+75
+100%
+Push-T
+(G=150)
+Cube
+(G=150)
+TwoRoom
+(G=100)
+(b) Success over rounds
+2× round-0 data (no re-collection)
+demo
+π0
+π1
+π2
+segments of planner πk (uses Mk)
+M0 offline
+M1 + π0 data
+M2 + π0, 1 data
+3.4
+257
+225
+209
+2.9
+26
+199
+168
+3.5
+25
+93
+180
+(c) Cube: model error
+Figure 4 Attribution tells the two failure modes apart, and the planner must collect its own practice. (a) Fate of the executed
+subgoal segments: reached (m ≤τ), competence failure (p > e) or dynamics failure (e ≥p). Φ reduces competence
+failures on Push-T, while Cube fails almost only through dynamics. (b) Success after each round of LAPA (mean ± s.e.
+over three seeds); hollow: the round-1 levels refit on as much round-0 data instead of re-collected practice. (c) Cube:
+error of the low-level model Mk on demonstrator segments and on the segments of planner πj, which plans with Mj.
+Each model is accurate where it was trained, but its own planner finds states where it is wrong (bold).
+0
+1
+5
+10
+25
+50
+100%
+competence failures, share of failed segments (round 0)
+0
+10
+20
+30
+40
+success gain of Φ (points)
+ρH = 5%
+Push-T (G=150)
+Push-T, weak CEM (G=150)
+Cube (G=150)
+TwoRoom (G=100)
+Scene (G=150)
+PointMaze (G=150)
+Figure 5 Attribution predicts when planning through Φ helps. The more of the round-0 failures are competence failures,
+the more Φ gains over the offline hierarchy (longest goal offset; bootstrap 95% CI over tasks). Filled: development
+domains (and Push-T with a weak low-level controller); hollow: held-out domains; dashed: ρH.
+on FourRoom from 51% to 87% (H-JEPA) and from 69% to 92% (HWM) and also helps on three-room tasks
+and AntMaze, whereas Φ at the top level, which the rule does not select, raises FourRoom success to 74%
+(H-JEPA) and 85% (HWM), less than the low-level update, and lowers it on three-room tasks and AntMaze
+(66% and 41%; Table 2); adapting only the low level does as well as round 1 (App. J).
+Practice should come from the current planner.
+Every update changes where the planner goes, and the
+low-level model is wrong again there (Fig. 4c): on Cube, adaptation on round-0 data cuts the model’s error
+on the round-0 planner’s segments tenfold, but the planner that uses the adapted model reaches states where
+the error is large again. In success, refitting the round-1 levels on twice as much round-0 data adds nothing
+measurable on the three development domains, whereas as much data re-collected by the round-1 planner
+helps on all three (Fig. 4b). On H-JEPA’s FourRoom tasks, round 1 shifts the failures to the high level, so
+round 2 refits only Φ; it again beats the same amount of round-0 data on the official and the three-room
+tasks (+4.7 and +15.0 points), but not significantly with a budget of 120 steps (+3.7, p = 0.14). On Push-T
+and TwoRoom, further rounds help: after four rounds Push-T reaches 54% at G=150 and after three rounds
+10
+
+
+TwoRoom reaches 93% at G=100, with most of the gain in the first two rounds (App. H.1).
+5.5
+Does attribution predict which update helps on held-out domains?
+Attribution selected opposite levels on the two held-out domains, and in both the selected update helped more than
+the other. Scene and PointMaze were added after every setting was fixed, so attribution of round-0 practice
+predicts, before any update is evaluated, which update will help. On Scene the gap is large (Table 1), but
+competence failures make up only about 2% of the failed segments: the agent misses its subgoals because
+its low-level model is wrong, not because it plans too short. LAPA therefore updates only the low level,
+predicting that this helps and Φ does not. Both predictions hold: the low-level update raises success at G=150
+from 28% to 38%, whereas Φ changes it little and adds nothing to the low-level update in the first round. On
+PointMaze, three quarters of the failed segments are competence failures, so LAPA updates only Φ. This
+prediction holds too: Φ raises success at G=150 from 9% to 47% (61% after a second round), whereas Φ
+trained on 100k demonstrator transitions changes nothing, and adapting the low level cuts its error on the
+agent’s actions twelvefold without raising success. An independent rebuild reproduces LAPA’s gains in all five
+LeWM domains (+14.9 points on average), including PointMaze (9% to 59%), and LAPA gains 9.8 points on
+average over adapting only the low level on the same practice budget (App. K).
+6
+Conclusion and Limitations
+Hierarchical world models trained offline model the demonstrator, not the agent that uses them, and offline
+data cannot reveal the difference once the agent leaves the demonstrations’ support. With LAPA, a few
+hundred practice episodes suffice to model the agent’s own closed loop. Planning through this model changes
+what the high level commands, as a minimal model predicts, and failure attribution, computed from the
+planner’s own predictions, tells which level should learn from the practice, across two families of hierarchies,
+two or three levels and seven domains.
+Limitations.
+Our evidence comes from simulation, two families of hierarchical world models and planning-
+based low levels; a learned low-level policy is a natural next step, which attribution covers if the policy comes
+with a model of its outcome. Φ cannot help when the low level makes no progress (Cube before adaptation),
+practice cannot repair a world model that is far too weak (LIBERO-Goal, App. A.5), and with three levels
+re-collection added nothing measurable over refitting on round-0 data (App. J). On hardware, practice requires
+resets and supervision.
+Impact Statement
+This work studies how robots and other embodied agents that plan with learned world models can learn from
+their own practice. Better long-horizon planning from offline data and a few hundred autonomous practice
+episodes could lower the cost of deploying such agents. The usual risks of autonomous practice apply: an agent
+that practises in the physical world can damage itself or its surroundings, so practice should be supervised or
+confined to safe workspaces. We are not aware of other specific societal consequences of this work.
+References
+Hasaan Ahmad, Gaojie Jin, Zeyu Fu, Lu Yin, and Tianjin Huang. SURVEYOR: Certified speculative plan consumption
+for latent world-model planning. In NeurIPS Workshop on World Models in Physical AI, 2026.
+Mido Assran, Adrien Bardes, David Fan, Quentin Garrido, Russell Howes, et al. V-JEPA 2: Self-supervised video
+models enable understanding, prediction and planning. arXiv preprint arXiv:2506.09985, 2025.
+Randall Balestriero and Yann LeCun. LeJEPA: Provable and scalable self-supervised learning without the heuristics.
+arXiv preprint arXiv:2511.08544, 2025.
+Randall Balestriero and Yann LeCun. Proving and improving the platonic representation hypothesis with JEPAs.
+arXiv preprint arXiv:2610.39302, 2026.
+11
+
+
+Kevin Black, Mitsuhiko Nakamoto, Pranav Atreya, Homer Walke, Chelsea Finn, Aviral Kumar, and Sergey Levine.
+Zero-shot robotic manipulation with pretrained image-editing diffusion models. In International Conference on
+Learning Representations (ICLR), 2024.
+Delong Chen, Mustafa Shukor, Theo Moutakanni, Willy Chung, Jade Yu, Tejaswi Kasarla, Yejin Bang, Allen Bolourchi,
+Yann LeCun, and Pascale Fung. VL-JEPA: Joint embedding predictive architecture for vision-language. arXiv
+preprint arXiv:2512.10942, 2025.
+Cheng Chi, Siyuan Feng, Yilun Du, Zhenjia Xu, Eric Cousineau, Benjamin Burchfiel, and Shuran Song. Diffusion
+policy: Visuomotor policy learning via action diffusion. In Robotics: Science and Systems (RSS), 2023.
+Kurtland Chua, Roberto Calandra, Rowan McAllister, and Sergey Levine. Deep reinforcement learning in a handful of
+trials using probabilistic dynamics models. In Advances in Neural Information Processing Systems (NeurIPS), 2018.
+Taoyong Cui, Zhongyao Wang, Xinyue Xu, Weiyang Liu, Zhaochen Yu, Yuying Zhang, Qiang Gao, Mengyue Yang,
+et al. JEPA-Anything: Learning predictive models across different worlds. arXiv preprint arXiv:2609.20800, 2026.
+Yilun Du, Mengjiao Yang, Bo Dai, Hanjun Dai, Ofir Nachum, Josh Tenenbaum, Dale Schuurmans, and Pieter Abbeel.
+Learning universal policies via text-guided video generation. In Advances in Neural Information Processing Systems
+(NeurIPS), 2023.
+Benjamin Eysenbach, Ruslan Salakhutdinov, and Sergey Levine. Search on the replay buffer: Bridging planning and
+reinforcement learning. In Advances in Neural Information Processing Systems (NeurIPS), 2019.
+Senyu Fei, Siyin Wang, Junhao Shi, Zihao Dai, Jikun Cai, Pengfang Qian, Li Ji, Xinzhe He, Shiduo Zhang, Zhaoye Fei,
+Jinlan Fu, Jingjing Gong, and Xipeng Qiu. LIBERO-Plus: In-depth robustness analysis of vision-language-action
+models. arXiv preprint arXiv:2510.13626, 2025.
+Yutong Feng, Bowen Liao, See Kiong Ng, and Yuxuan Liang. Does joint-embedding predictive architecture pretraining
+help time series forecasting? arXiv preprint arXiv:2609.31680, 2026.
+Nikos Giakoumoglou, Paschalis Giakoumoglou, and Tania Stathaki. A stochastic latent variable generalization of
+joint-embedding predictive architectures. arXiv preprint arXiv:2611.09302, 2026.
+Moritz Gögl and Christopher Yau. Var-JEPA: A variational formulation of the joint-embedding predictive architecture
+- bridging predictive and generative self-supervised learning. arXiv preprint arXiv:2603.20111, 2026.
+Danijar Hafner, Kuang-Huei Lee, Ian Fischer, and Pieter Abbeel. Deep hierarchical planning from pixels. In Advances
+in Neural Information Processing Systems (NeurIPS), 2022.
+Danijar Hafner, Jurgis Pasukonis, Jimmy Ba, and Timothy Lillicrap. Mastering diverse domains through world models.
+arXiv preprint arXiv:2301.04104, 2023.
+Nicklas Hansen, Xiaolong Wang, and Hao Su. Temporal difference learning for model predictive control. In International
+Conference on Machine Learning (ICML), 2022.
+Hai Huang, Yann LeCun, and Randall Balestriero. Semantic tube prediction: Beating LLM data efficiency with JEPA.
+arXiv preprint arXiv:2602.22617, 2026.
+Yongchao Huang. VJEPA: Variational joint embedding predictive architectures as probabilistic world models. arXiv
+preprint arXiv:2601.14354, 2026.
+Michael Janner, Justin Fu, Marvin Zhang, and Sergey Levine. When to trust your model: Model-based policy
+optimization. In Advances in Neural Information Processing Systems (NeurIPS), 2019.
+David Klindt, Yann LeCun, and Randall Balestriero. When does LeJEPA learn a world model?
+arXiv preprint
+arXiv:2605.26379, 2026.
+Lukas Kuhn, Lucas Maes, Giuseppe Serra, Quentin Le Lidec, Yann LeCun, Randall Balestriero, and Florian Buettner.
+LeVJEPA: Efficient & scalable video pretraining without the heuristics. arXiv preprint arXiv:2608.27395, 2026.
+Nathan Lambert, Brandon Amos, Omry Yadan, and Roberto Calandra. Objective mismatch in model-based reinforce-
+ment learning. In Learning for Dynamics and Control (L4DC), 2020.
+Yann LeCun. A path towards autonomous machine intelligence. OpenReview preprint, 2022.
+Andrew Levy, George Konidaris, Robert Platt, and Kate Saenko. Learning multi-level hierarchies with hindsight. In
+International Conference on Learning Representations (ICLR), 2019.
+12
+
+
+Jacob Levy, Tyler Westenbroek, Kevin Huang, Fernando Palafox, Patrick Yin, Shayegan Omidshafiei, Dong-Ki Kim,
+Abhishek Gupta, and David Fridovich-Keil. Simulation distillation: Pretraining world models in simulation for rapid
+real-world adaptation. In Robotics: Science and Systems (RSS), 2026.
+Junjie Li, Zhaojiacheng Zhou, Kaixiang Wang, Zihan Wang, QingSong Zhao, Jiong Lou, and Jie Li. WARP-JEPA:
+World-model-in-the-loop amortized rollout planning for frozen hierarchical joint-embedding predictive architectures.
+arXiv preprint arXiv:2611.10806, 2026.
+Bo Liu, Yifeng Zhu, Chongkai Gao, Yihao Feng, Qiang Liu, Yuke Zhu, and Peter Stone. LIBERO: Benchmarking
+knowledge transfer for lifelong robot learning. In Advances in Neural Information Processing Systems (NeurIPS),
+Datasets and Benchmarks Track, 2023.
+Lucas Maes, Quentin Le Lidec, Damien Scieur, Yann LeCun, and Randall Balestriero. LeWorldModel: Stable end-to-end
+joint-embedding predictive architecture from pixels. arXiv preprint arXiv:2603.19312, 2026.
+Ofir Nachum, Shixiang Gu, Honglak Lee, and Sergey Levine. Data-efficient hierarchical reinforcement learning. In
+Advances in Neural Information Processing Systems (NeurIPS), 2018.
+Heejeong Nam, Quentin Le Lidec, Lucas Maes, Yann LeCun, and Randall Balestriero. Causal-JEPA: Learning world
+models through object-level latent masking. arXiv preprint arXiv:2602.11389, 2026.
+Soroush Nasiriany, Vitchyr Pong, Steven Lin, and Sergey Levine. Planning with goal-conditioned policies. In Advances
+in Neural Information Processing Systems (NeurIPS), 2019.
+Seohong Park, Dibya Ghosh, Benjamin Eysenbach, and Sergey Levine. HIQL: Offline goal-conditioned RL with latent
+states as actions. In Advances in Neural Information Processing Systems (NeurIPS), 2023.
+Seohong Park, Kevin Frans, Benjamin Eysenbach, and Sergey Levine. OGBench: Benchmarking offline goal-conditioned
+RL. In International Conference on Learning Representations (ICLR), 2025.
+Doina Precup. Temporal Abstraction in Reinforcement Learning. PhD thesis, University of Massachusetts Amherst,
+2000.
+Michael Psenka, Michael Rabbat, Aditi Krishnapriyan, Yann LeCun, and Amir Bar. Parallel stochastic gradient-based
+planning for world models. arXiv preprint arXiv:2602.00475, 2026.
+Stéphane Ross and J. Andrew Bagnell. Agnostic system identification for model-based reinforcement learning. In
+International Conference on Machine Learning (ICML), 2012.
+Stéphane Ross, Geoffrey J. Gordon, and J. Andrew Bagnell. A reduction of imitation learning and structured prediction
+to no-regret online learning. In International Conference on Artificial Intelligence and Statistics (AISTATS), 2011.
+Vlad Sobal, Wancong Zhang, Kyunghyun Cho, Randall Balestriero, Tim G. J. Rudner, and Yann LeCun. Learning
+from reward-free offline data: A case for planning with latent dynamics models. arXiv preprint arXiv:2502.14819,
+2025.
+Richard S. Sutton, Doina Precup, and Satinder Singh. Between MDPs and semi-MDPs: A framework for temporal
+abstraction in reinforcement learning. Artificial Intelligence, 112(1–2):181–211, 1999.
+Erik Talvitie. Self-correcting models for model-based reinforcement learning. In AAAI Conference on Artificial
+Intelligence, 2017.
+Basile Terver, Randall Balestriero, Megi Dervishi, David Fan, Quentin Garrido, Tushar Nagarajan, Koustuv Sinha,
+Wancong Zhang, et al. A lightweight library for energy-based joint-embedding predictive architectures. arXiv
+preprint arXiv:2602.03604, 2026.
+Leonardo F. Toso, Yann LeCun, James Anderson, and Oumayma Bounou. Preserving unstable modes through inverse
+dynamics in JEPA world models. arXiv preprint arXiv:2610.07540, 2026.
+Alexandre B. Tsybakov. Introduction to Nonparametric Estimation. Springer, 2009.
+Alexander Sasha Vezhnevets, Simon Osindero, Tom Schaul, Nicolas Heess, Max Jaderberg, David Silver, and Koray
+Kavukcuoglu. FeUdal networks for hierarchical reinforcement learning. In International Conference on Machine
+Learning (ICML), 2017.
+Ying Wang, Oumayma Bounou, Yann LeCun, and Mengye Ren. AdaJEPA: An adaptive latent world model. arXiv
+preprint arXiv:2606.32026, 2026a.
+13
+
+
+Ying Wang, Oumayma Bounou, Gaoyue Zhou, Randall Balestriero, Tim G. J. Rudner, Yann LeCun, and Mengye Ren.
+Temporal straightening for latent planning. arXiv preprint arXiv:2603.12231, 2026b.
+Ziyu Wang, Kun Fang, and Yann LeCun. Music-JEPA: Learning a world model of sound from action. arXiv preprint
+arXiv:2607.22000, 2026c.
+Romina Yalovetzky, Randall Balestriero, and Yann LeCun. LeHami: Symplectic latent dynamics toward long-horizon
+rollouts in world models. arXiv preprint arXiv:2610.15267, 2026.
+Tianren Zhang, Shangqi Guo, Tian Tan, Xiaolin Hu, and Feng Chen. Generating adjacency-constrained subgoals in
+hierarchical reinforcement learning. In Advances in Neural Information Processing Systems (NeurIPS), 2020.
+Wancong Zhang, Basile Terver, Michael Rabbat, Yann LeCun, and Randall Balestriero. H-JEPA: End-to-end learning
+of hierarchical world models for visual planning. arXiv preprint arXiv:2610.06805, 2026a.
+Wancong Zhang, Basile Terver, Artem Zholus, Soham Chitnis, Harsh Sutaria, Mido Assran, Randall Balestriero, Amir
+Bar, Yann LeCun, and Nicolas Ballas. Hierarchical planning with latent world models. In Conference on Robot
+Learning (CoRL), 2026b. arXiv:2604.03208.
+Kai Zhao, Dongliang Nie, Yuchen Lin, Zhehan Luo, Yixiao Gu, Deng-Ping Fan, and Dan Zeng. Sub-JEPA: Subspace
+gaussian regularization for stable end-to-end world models. arXiv preprint arXiv:2605.09241, 2026.
+Artem Zholus, Nicolas Beltran-Velez, Jianhao Yuan, Sarath Chandar, Tushar Nagarajan, Daniel Severo, Koustuv
+Sinha, Michal Drozdzal, et al. RoboJEPA: Scaling robotic latent world models. arXiv preprint arXiv:2610.10515,
+2026.
+Gaoyue Zhou, Hengkai Pan, Yann LeCun, and Lerrel Pinto. DINO-WM: World models on pre-trained visual features
+enable zero-shot planning. In International Conference on Machine Learning (ICML), 2025a.
+Xueyang Zhou, Yangming Xu, Guiyao Tie, Yongchao Chen, Guowen Zhang, Duanfeng Chu, Pan Zhou, and Lichao
+Sun. LIBERO-PRO: Towards robust and fair evaluation of vision-language-action models beyond memorization.
+arXiv preprint arXiv:2510.03827, 2025b.
+Haoran Zhu, Wancong Zhang, Yann LeCun, and Anna Choromanska. AD-E2E-JEPA: A joint-embedding predictive
+architecture for end-to-end autonomous driving. arXiv preprint arXiv:2609.34085, 2026.
+Tamim Zoabi, Ameen Ali, and Lior Wolf. Hamiltonian JEPA: Action-conditioned world models with an inherited
+control state. arXiv preprint arXiv:2609.33497, 2026.
+14
+
+
+Appendix
+The appendix is organised as follows. App. A shows one task of every task set and describes the five domains,
+how we generated the offline data for the two held-out domains, how we trained their world models, the
+task protocol, and a sixth domain (LIBERO-Goal) on which no planner works well enough to compare
+methods. App. B shows typical episodes and visualizes the landing model and attribution. App. C extends
+the related work. App. D proves Propositions 1–3, delimits their scope, and analyses hindsight pseudo-labels,
+a changing controller and what attribution certifies. App. E checks the assumptions on logged and dedicated
+runs. App. F lists every model, planner and training hyperparameter. App. G details the statistical analysis.
+App. H reports the full results: success per goal offset and high-level seed, all paired comparisons, the failure
+attribution per domain and round, the planners’ signatures in every domain, the low-level DAgger matrices, the
+controller-strength study, the baselines and the ablations. App. I analyses the released HWM implementation.
+App. J details the H-JEPA family: models, planners, tasks, attribution per round, the gap, and success per
+checkpoint. App. K reports an independent rebuild of the LeWM-family pipeline. App. L reports compute.
+A
+Domains, Data and Task Protocol
+Fig. 6 shows one task of every task set as the planner receives it; App. B shows typical episodes.
+HWM-style hierarchies on LeWM
+Push-T
+G = 150
+start
+goal
+Cube
+G = 150
+start
+goal
+TwoRoom
+G = 100
+start
+goal
+Scene †
+G = 150
+start
+goal
+PointMaze †
+G = 150
+start
+goal
+Released H-JEPA and HWM checkpoints
+FourRoom, two rooms
+G = 75
+start
+goal
+FourRoom, three rooms
+G = 85
+start
+goal
+Push-T
+G = 75
+start
+goal
+AntMaze
+G = 72
+start
+goal
+Cube
+G = 20
+start
+goal
+Figure 6 One task of every task set, as the planner receives it (start and goal image). Top: the HWM-style hierarchies on
+LeWM, the first held-out task at the longest goal offset G, a task on which every method is evaluated; †held out until
+the method was fixed. Bottom: the released H-JEPA and HWM checkpoints, the first task of each task set, whose goal
+lies G steps after the start in the demonstration the task was cut from. AntMaze observations are 64 × 64 pixels, all
+others 224 × 224. On Push-T, the goal is the pose of the grey block.
+A.1
+Task protocol (all domains)
+A task starts from the recorded simulator state of a held-out episode and uses the state G steps later in the
+same episode as the goal (Zhu et al., 2026); the planner receives the archived start and goal images, never
+the state. The step budget is 2G. Held-out tasks come from the 10% of episodes reserved by a fixed seeded
+split (identical for every method and seed); practice tasks come from the remaining 90%. For each goal offset
+we draw 50 tasks per evaluation seed for five seeds, i.e. 250 tasks, and every method is evaluated on exactly
+these tasks with shared CEM random streams (the planner reseeds its generators per task). In every domain
+except Push-T, many tasks with small G need no motion of the objects that define success and would be free
+successes; we therefore keep only non-trivial tasks, defined per domain below, in which the start does not
+already satisfy the goal with a margin.
+15
+
+
+A.2
+Development domains
+Push-T (Chi et al., 2023).
+A point agent pushes a T-shaped block to a target pose; 2-D actions; LeWM’s
+released expert dataset (18.7k episodes) and checkpoint. Success uses the official pose tolerance and is checked
+after every step. G ∈{25, 50, 100, 150}.
+OGBench Cube (single) (Park et al., 2025; Zoabi et al., 2026).
+A 6-DoF arm with a gripper moves one cube;
+5-D actions (end-effector displacement, yaw, gripper); LeWM’s released dataset (10k noisy-expert episodes of
+201 steps) and checkpoint. Success: the cube within 4 cm of its goal position (the environment’s own criterion).
+Non-trivial: the demonstrator moved the cube by more than 5 cm between start and goal (26–46% of the
+standard tasks are free successes otherwise). G ∈{25, 50, 100, 150}.
+TwoRoom (Sobal et al., 2025; Terver et al., 2026).
+A point agent navigates between two rooms through a
+door; 2-D actions; LeWM’s released dataset (10k episodes of at most 101 steps) and checkpoint. Success:
+within 16 px of the goal. Non-trivial: the agent moved by more than 32 px. G ∈{25, 50, 100}.
+A.3
+Held-out domains
+Both held-out domains were added after the method, all hyperparameters and the routing thresholds had
+been fixed on the development domains; every setting is reused unchanged. PointMaze was added last, after
+the Scene routing decisions were known. Its rendering was changed once, before any hierarchy or update was
+evaluated on it, because flat CEM solved none of the non-trivial tasks with the first world model (see below).
+OGBench Scene (Park et al., 2025).
+The arm of Cube in a scene with a cube, a drawer, a sliding window and
+two buttons that lock and unlock the drawer and the window. Long-horizon tasks require sequences of sub-tasks
+(e.g. unlock, open, place, close). Data. No pixel dataset with simulator states exists at LeWM’s resolution,
+so we generated one with the stack LeWM used for Cube: stable-worldmodel’s OGBench environment with
+OGBench’s Markov oracles in data-collection mode (a new random sub-task whenever the current one is done,
+episode-level Gaussian action noise with standard deviation drawn from U(0, 0.1)), 5,000 episodes of 301 steps
+(1.5M frames) rendered natively at 224 × 224 with the camera and settings of the evaluation environment.
+Success: the environment’s task-mode criterion with the full goal configuration of the goal frame (cube within
+4 cm, both button states equal, drawer and window within 4 cm). Non-trivial: the cube, drawer or window
+moved by more than 5 cm, or a button toggled. G ∈{25, 50, 100, 150}.
+OGBench PointMaze (medium) (Park et al., 2025; Toso et al., 2026).
+A point agent in OGBench’s medium
+maze (an 8 × 8 grid of 4×4-unit cells with walls on the border; 26 free cells), seen from OGBench’s fixed
+top-down camera, with the agent drawn as a disc of radius 2.0 instead of 0.7 (rendering only; the physics
+is unchanged; see below); 2-D actions that displace the agent by 0.2 a per step. Data. As for Scene, no
+pixel dataset with simulator states exists at LeWM’s resolution, so we generated one with OGBench’s own
+shortest-path oracle (the next cell centre on a breadth-first path to the goal, as in OGBench’s navigate
+datasets): from a uniformly drawn free cell, the agent repeatedly walks to a uniformly drawn point in another
+free cell; the action is the unit vector to the next waypoint plus Gaussian noise whose standard deviation
+is drawn per episode from U(0.1, 0.5). 2,000 episodes of 501 steps (1.0M frames), rendered at 224 × 224 in
+OGBench’s pixel mode (no goal marker); the agent’s position is stored with every frame, and placing the
+agent there reproduces the frame exactly. Success: OGBench’s criterion for the point agent, within 1.0 of the
+goal position. Non-trivial: start and goal more than 1.25 apart. Executed actions. The environment does not
+clip actions, so every executed primitive action is clipped to the action space [−1, 1], and the low-level CEM
+rolls the world model out on the clipped actions. G ∈{25, 50, 100, 150}.
+A.4
+World models for the held-out domains
+We train LeWM with the official recipe (le-wm’s configuration files): ViT-tiny/14 at 224 pixels, frameskip 5,
+history 3, one prediction step, loss = next-embedding MSE + 0.09·SIGReg (Balestriero and LeCun, 2025) (17
+knots, 1024 projections), AdamW with learning rate 5 · 10−5 and weight decay 10−3, warm-up and cosine
+decay, bf16, gradient clipping at 1. We split by episode, with the same seeded split as the evaluation, so the
+16
+
+
+world model never sees a held-out episode. Both train for 60k steps on one GPU (batch 128). PointMaze’s
+frames differ only in the position of a small agent, and the exponential running statistics of the BatchNorm
+layers in LeWM’s two projection heads lag the changing encoder during training: for the first PointMaze
+model (see below), the next-embedding error on validation windows at 5k steps was 0.75 in evaluation mode
+against 0.022 with batch statistics, and for the final model the evaluation-mode error caught up with the
+training error only as the learning rate decayed (0.74 at 10k steps, 0.0019 at 60k). After training we therefore
+recompute these statistics over 38,400 training windows with the weights fixed (as in SWA’s BatchNorm
+update). For the final model the gap had already closed, and the recomputation changes the evaluation-mode
+error only slightly (from 0.0019 to 0.0018, against 0.0044 with batch statistics); the planner always runs
+the model in evaluation mode. Scene does not need this (its evaluation-mode and batch-statistics errors
+agree). The released LeWM checkpoints of the development domains were trained by their authors on random
+windows of all episodes, including the held-out episodes our evaluation tasks are drawn from; this holds for
+every planner we compare on them. The Scene and PointMaze models never see an evaluation episode.
+Rendering of the PointMaze agent.
+Our first PointMaze world model used OGBench’s rendering unchanged,
+in which the agent covers about ten pixels of the 224 × 224 frame. Its one-step predictions were accurate, but
+latent CEM could not use it: flat CEM solved none of the non-trivial tasks at G=25 or G=50, on training
+tasks as on held-out ones. The squared latent distance between two frames was already close to its value for
+unrelated frames (2 × 192 ≈384 for SIGReg’s isotropic embeddings (Klindt et al., 2026)) when the agent had
+moved by less than a quarter of a cell, so the CEM objective carried no information about the direction to a
+goal. Before evaluating any planner, we therefore changed only the rendering (every hierarchy relies on the
+same latent distance (Wang et al., 2026b)), choosing among three render-only variants with a pilot on training
+data: 300 episodes per variant with identical trajectories, a LeWM trained for 15k steps with BatchNorm
+recalibration, and two world-model checks, the latent distance as a function of the distance between agent
+positions and flat CEM on 20 non-trivial training tasks per goal offset (Table 3). Drawing the agent larger
+and following it with an agent-centred camera over OGBench’s position-coded floor both make the latent
+distance grow smoothly over about half a cell and make short tasks solvable; we kept OGBench’s fixed view
+with the larger agent, which solved slightly more tasks, keeps the observation of the standard benchmark, and
+compresses to a third of the size. The study then used a new dataset and world model with this rendering
+(above) and every setting unchanged.
+Table 3 PointMaze rendering pilot (training data only): next-embedding error on validation windows (evaluation
+mode, after BatchNorm recalibration), mean squared latent distance between frames whose agent positions are d apart
+(unrelated frames: ≈384), and flat CEM success on 20 non-trivial training tasks per goal offset.
+latent dist.
+flat success
+Rendering
+error
+d < 0.94 1.7≤d<2.8 G=25 G=50
+OGBench (radius 0.7)
+0.0051
+323
+326
+0%
+0%
+Larger agent (radius 2.0) 0.0038
+142
+376
+40%
+15%
+Agent-centred camera
+0.0023
+105
+402
+35%
+10%
+A.5
+LIBERO-Goal: a negative result
+We also built LIBERO-Goal (Liu et al., 2023) (a Franka arm in one kitchen with ten tasks and 50 human
+demonstrations each): the demonstrations re-rendered at 224 × 224 from their recorded simulator states, plus
+two noisy closed-loop replays per demonstration (1,500 episodes, 191k frames), a split by demonstration,
+and LeWM trained with the same recipe for 30k steps. With this world model, latent CEM is too weak
+for LIBERO’s contact-rich, 7-D control: flat CEM solves 10.0% of the non-trivial tasks at G=25, 2.0% at
+G=50 and 0.4% at G=100, even with the low-level CEM rolling the model out on the executed (clipped,
+binary-gripper) actions, and the HWM-style hierarchy and every variant of it solve 0–0.4% at G=100. In
+round-0 practice, 93–94% of the hierarchy’s subgoal segments reach their subgoal, every miss is a model error
+(competence share 0% for all three high-level seeds), and LAPA updates only the low level; but adapting the
+low level on 400 practice episodes does not raise success (practice tasks at G=50: 33.9% before, 33.0% after).
+A substantially better low-level model is a prerequisite for evaluating hierarchies on LIBERO, so we do not
+17
+
+
+report method comparisons there.
+B
+Typical Episodes and Mechanisms
+Figs. 7–9 show typical held-out tasks on which LAPA, after one round of practice, succeeds and every other
+planner fails, in every LeWM domain and on FourRoom and AntMaze with the released H-JEPA. Figs. 10
+and 11 visualize attribution. The PointMaze, Push-T and TwoRoom episodes are logged evaluation episodes,
+replayed from their logged actions; the Cube, Scene, FourRoom and AntMaze episodes are re-runs of the same
+tasks with the same models, seeds and settings, recorded for these figures. Subgoals and predicted landings
+are latent vectors and are drawn at their nearest frame: on PointMaze, the agent position whose rendered
+frame has the nearest latent; on Push-T and Cube, the nearest offline training frame.
+1
+2
+3
+4
+5
+6
+PointMaze †
+(a) HWM-style (offline)
+does not reach the goal (300 steps)
+(b) LAPA
+reaches the goal in 142 steps
+(c) the other planners
+Flat CEM
++ miss penalty κ
++ relabelled fH
++ Φ from demos
+Push-T
+HWM-style (offline)
+start
+after segment 1
+→
+after segment 2
+→
+after segment 3
+→
+after segment 4
+→
+end of budget
+fails (300 steps)
+→
+LAPA
+→
+→
+→
+goal reached (98 steps)
+→
+goal image
+the other planners
+at the end of
+the budget
+Flat CEM
++ miss penalty κ
++ relabelled fH
++ Φ from demos
+start
+goal
+path
+landing of a segment
+planned end: subgoal (a), Φ's prediction (b)
+miss
+Figure 7 Typical held-out tasks (G = 150). Top, PointMaze: (a) the offline hierarchy’s subgoals (open circles) often
+lie about a cell from where its agent lands (filled dots), and it does not reach the goal; (b) LAPA plans with Φ’s
+prediction of each landing (open circles), lands within a unit of where it planned and reaches the goal in six segments;
+(c) the other planners stay near the start. Bottom, Push-T: LAPA pushes the block into its goal pose in four segments,
+whereas the offline hierarchy never moves it and the other planners fail too.
+18
+
+
+1
+2
+3
+4
+5
+6
+7
+1
+2
+3
+4
+5
+6
+7
+8
+9
+10
+11
+12
+TwoRoom
+(a) HWM-style (offline)
+does not reach the goal (200 steps)
+(b) LAPA
+reaches the goal in 153 steps
+(c) the other planners
+Flat CEM
++ miss penalty κ
++ relabelled fH
++ Φ from demos
+FourRoom, three rooms (released H-JEPA)
+(a) HWM-style (offline)
+does not reach the goal (240 steps)
+(b) LAPA
+reaches the goal in 123 steps
+(c) the other planners
++ Φ from demos
+AntMaze (released H-JEPA)
+(a) HWM-style (offline)
+does not reach the goal (350 steps)
+(b) LAPA
+reaches the goal in 288 steps
+(c) the other planners
++ Φ from demos
++ low level from demos
+Figure 8 Typical held-out navigation tasks. Top, TwoRoom (G = 100): LAPA leaves the start room through the door
+and reaches the goal; the other planners stay in the start room. Middle, FourRoom with three rooms and a closed
+door (released H-JEPA): LAPA takes the detour through three doors and reaches the goal; the offline planner and Φ
+from demonstrations stay in the start room. Bottom, AntMaze (released H-JEPA): with its low level adapted on its
+own practice, LAPA walks the ant along the corridor and up to the goal; the offline planner and the planners trained
+on demonstrations stay near the start.
+19
+
+
+Cube
+HWM-style (offline)
+start
+after segment 1
+→
+after segment 2
+→
+end of budget
+fails (300 steps)
+→
+LAPA
+→
+goal reached (40 steps)
+→
+goal image
+the other planners
+at the end of
+the budget
+Flat CEM
++ miss penalty κ
++ relabelled fH
++ Φ from demos
+Scene †
+HWM-style (offline)
+start
+after segment 1
+→
+after segment 2
+→
+after segment 3
+→
+after segment 4
+→
+end of budget
+fails (300 steps)
+→
+LAPA
+→
+→
+→
+goal reached (90 steps)
+→
+goal image
+the other planners
+at the end of
+the budget
+Flat CEM
++ miss penalty κ
++ relabelled fH
++ Φ from demos
+Figure 9 Typical held-out manipulation tasks (G = 150). Cube: LAPA moves the cube to its goal position in two segments.
+Scene: the goal differs from the start only in the state of one button, and LAPA presses it in four segments. The
+offline hierarchy and the other planners fail on both tasks.
+1
+10
+100
+1000
+planned miss p
+1
+10
+100
+1000
+model error e
+competence 37% → both levels
+competence
+dynamics
+Push-T
+1
+10
+100
+1000
+planned miss p
+competence 1% → low level
+competence
+dynamics
+Cube
+1
+10
+100
+1000
+planned miss p
+competence 11% → both levels
+competence
+dynamics
+TwoRoom
+1
+10
+100
+1000
+planned miss p
+competence 2% → low level
+competence
+dynamics
+Scene †
+1
+10
+100
+1000
+planned miss p
+competence 76% → Φ
+competence
+dynamics
+PointMaze †
+Figure 10 Attribution at a glance. Every failed segment of round-0 practice (three high-level seeds) as a point: planned
+miss p against model error e. Below the diagonal the plan already misses the subgoal (competence, blue); above it the
+model mispredicts the landing (dynamics, orange). The shares decide which level LAPA updates (above each panel).
+20
+
+
+(a) Push-T: competence (p > e)
+segment start
+subgoal
+d = 87
+predicted landing
+d = 16
+actual landing
+p = 76 (planned miss),  e = 14 (model error),  m = 102 (miss)
+(b) Cube: dynamics (e > p)
+segment start
+subgoal
+d = 8
+predicted landing
+d = 98
+actual landing
+p = 166 (planned miss),  e = 210 (model error),  m = 337 (miss)
+Figure 11
+One failed segment of each class (offline hierarchy, the tasks of Fig. 6): segment start; subgoal and the
+low-level model’s predicted landing (nearest training frames, at squared latent distance d); actual landing. (a) Push-T,
+competence: by its own model the plan misses the subgoal (p = 76 > e = 14). (b) Cube, dynamics: the predicted
+landing holds the cube in the gripper, but the cube stays on the table (e = 210 > p = 166).
+C
+Extended Related Work
+Where the competence gap comes from.
+A hierarchical planner composes two learned objects: a model
+of where macro-actions lead and a controller that pursues the resulting subgoals. Whenever the first is
+learned from someone else’s behaviour, the composition inherits a mismatch. In hierarchical RL this is the
+non-stationarity of the worker as seen by the manager (Nachum et al., 2018; Levy et al., 2019), handled by
+relabelling transitions with what the worker achieved; in offline goal-conditioned RL, subgoal selection is
+regularised toward states the data reaches within k steps (Park et al., 2023); in hierarchical policies with
+generative subgoal models, the subgoal generator is trained on demonstrations while the low-level policy is
+trained separately (Black et al., 2024; Du et al., 2023), and our attribution applies to them whenever the
+low level exposes a prediction of its own outcome. Our setting isolates the mismatch cleanly: both levels are
+frozen pretrained models, so the gap is measurable segment by segment, and the low level is an optimiser
+whose own prediction of its outcome is available for free.
+Reachability estimates versus landing models.
+SoRB and LEAP (Eysenbach et al., 2019; Nasiriany et al., 2019)
+plan over subgoals whose reachability is scored by the agent’s goal-conditioned value function, HRAC (Zhang
+et al., 2020) restricts subgoals to a learned k-step adjacency region, and SURVEYOR (Ahmad et al., 2026)
+calibrates a tolerance for reusing latent plans. All of these keep the assumption that a subgoal, if chosen,
+is reached, and only restrict which subgoals may be chosen. Proposition 3 shows why this is weaker than
+predicting where the agent lands when the shortfall is systematic: a restriction can only shrink the set of
+commands, while a landing model can exploit the shortfall by commanding beyond the goal. Our miss-penalty
+baseline κ is the planning analogue of these restrictions.
+Model learning on the agent’s own distribution.
+The value of training models on the states the current
+policy visits is classical in model-based RL (Ross and Bagnell, 2012; Talvitie, 2017; Janner et al., 2019)
+and in imitation (Ross et al., 2011); objective mismatch (Lambert et al., 2020) and model exploitation by
+planners (Chua et al., 2018) explain why offline models fail under optimisation. Our low-level adaptation
+and its DAgger matrices reproduce these effects for a JEPA (Chen et al., 2025; Balestriero and LeCun, 2026)
+world model under latent MPC; the new element is that the same logic applies one level up, where the “model”
+is the high level’s belief about the agent’s own controller, and that attribution tells which of the two models a
+given failure implicates.
+Test-time and real-world adaptation of latent world models.
+AdaJEPA (Wang et al., 2026a) adapts a flat
+JEPA (Huang et al., 2026; Feng et al., 2026) world model at test time from observed transitions; SimDist (Levy
+et al., 2026) pretrains latent dynamics in simulation and fine-tunes them on real data. Both adapt the
+dynamics; in our terms they address dynamics failures only. Reward-based world models such as Dreamer
+and TD-MPC (Hafner et al., 2023; Hansen et al., 2022) learn on-policy from rewards, which is not our setting.
+21
+
+
+On Push-T and TwoRoom, adapting the dynamics alone leaves most of the long-horizon gain on the table
+(Table 2), because competence failures remain and even increase as the model improves (Fig. 4a).
+Robustness evaluations of offline robot learning.
+LIBERO-PRO and LIBERO-Plus (Zhou et al., 2025b; Fei
+et al., 2025) perturb objects, initial states, instructions, camera viewpoints, lighting and backgrounds, and
+report that policies scoring above 90% on LIBERO (Liu et al., 2023) collapse under modest perturbations.
+These results and ours share a lesson: what is learned from demonstrations describes the demonstrations.
+Agent-in-the-loop practice is one way to learn what the deployed system will actually do.
+D
+Proofs
+Throughout, latents evolve under a segment-level transition kernel T (z′ | z, a1:T ) on Z. Treating the latent
+process as Markov at segment boundaries is an idealisation (the encoder sees a single frame), which the
+planners themselves make. The low-level controller is a (possibly randomised) map πL(da1:T | z, ˆz) that may
+depend on the offline dataset D (e.g. through a world model trained on D) and on its own random seed, but
+not on T directly.
+D.1
+Proposition 1 (non-identifiability)
+Proof. Construction. Let dD be the distribution of segment-level state-action pairs (z, a1:T ) in the offline
+data, generated by a start distribution ρ0, a demonstrator πD and dynamics T1, and let S = supp dD. By
+assumption there is a command (z0, ˆz0) from which the controller leaves S with positive probability: the set
+A = {a : (z0, a) /∈S} of action segments that leave the support (open, since S is closed) has
+q := πL(A | z0, ˆz0) > 0.
+(D.1)
+Pick any v ∈Rd, v̸ = 0, such that the shifted kernel stays in Z (e.g. Z = Rd), and define T2 by moving every
+landing by v off the support:
+T2(· | z, a) =
+(
+T1(· −v | z, a),
+(z, a) /∈S,
+T1(· | z, a),
+(z, a) ∈S.
+(D.2)
+(i) The data distribution is unchanged. A trajectory of the demonstrator visits S almost surely, and on S the
+two kernels coincide. By induction over segments, the joint law of every trajectory, and therefore of D, is the
+same under T1 and T2. In particular πL, which is a function of D and of an independent seed, has the same
+law in both environments, and so has any estimator ˆφ = ˆφ(D).
+(ii) The landing differs. Let φi be the mean of the landing kernel (1) under Ti. The two kernels coincide for
+a /∈A, and for a ∈A the kernel T2 is T1 moved by v. Hence
+φ2(z0, ˆz0) −φ1(z0, ˆz0) =
+Z  Z
+z′ T2(dz′ | z0, a) −
+Z
+z′ T1(dz′ | z0, a)
+
+πL(da | z0, ˆz0)
+=
+Z
+A
+ Z
+(y + v) T1(dy | z0, a) −
+Z
+y T1(dy | z0, a)
+
+πL(da | z0, ˆz0)
+= v πL(A | z0, ˆz0)
+= q v̸ = 0.
+(D.3)
+(iii) Two-point bound. Fix a dataset, and with it πL, the command and the two landing means. Because ˆφ
+has the same law under both environments, both expectations can be taken under one law E, and the triangle
+inequality gives
+E1∥ˆφ −φ1∥+ E2∥ˆφ −φ2∥= E
+
+∥ˆφ −φ1∥+ ∥ˆφ −φ2∥
+
+≥∥φ1 −φ2∥.
+(D.4)
+22
+
+
+The larger of the two terms on the left is therefore at least 1
+2∥φ1 −φ2∥(Tsybakov, 2009). The inequality
+holds for every dataset for which the support condition holds, and therefore also in expectation over D, whose
+law is the same in both environments.
+Remark 1 (Scope). The support condition is an assumption on distributions. That the action segments a
+planner returns differ from every recorded demonstration does not establish it: a demonstrator with full-support
+noise covers them in principle, and the obstacle is then the finite sample and the shift between the data and the
+controller’s distribution, not identifiability. Our low-level DAgger matrices (Fig. 4c, App. H.6) quantify that
+shift: on Cube the model’s 25-step error on the agent’s segments is 29× its error on demonstrator segments,
+which shows that the demonstrations carry little mass where the agent acts, not that they carry none. The
+proposition also leaves T unrestricted outside S; under structural assumptions on the dynamics (a parametric
+or smooth class, say), offline data may identify φ. In short, the result rules out a general offline guarantee, not
+offline estimation in every case. Running the controller inside the offline low-level model gives an imagined
+landing ˆzterm without interaction. Its distance to the command is the planned miss p, a function of D that
+the proposition does not concern; its distance to the real landing is the model error e on the controller’s own
+segments, which is the part the proposition concerns and which only execution measures. A landing model fit
+on imagined landings therefore captures the planned part of the gap and inherits the low level’s error, which
+dominates on Cube and Scene (Table 5); App. K.3 tests this on landings predicted from practice states and
+commands.
+Agent practice needs neither condition: for a fixed controller it samples (z, ˆz, zreal) from PL itself, so the
+least-squares regression of zreal on the executed pairs (z, ˆz) is a consistent estimator of φ on the distribution of
+commands the planner issues. Pseudo-labels and a controller that changes between rounds alter the regression
+target; App. D.5 and D.6 quantify by how much.
+D.2
+Proposition 2 (planning error)
+Proof. Notation. Fix a plan U = u0:K−1. For each step k write
+Fk(z) = φ
+ z, fH(z, uk)
+
+(the mean closed-loop step),
+ˆFk(z) = Φ
+ z, fH(z, uk)
+
+(its model),
+Gk(z) = fH(z, uk)
+(the HWM step).
+(D.5)
+From a common start z0 = ˆzΦ
+0 = ˆzH
+0 , the mean recursion and the two rollouts are
+zk+1 = Fk(zk),
+ˆzΦ
+k+1 = ˆFk(ˆzΦ
+k ),
+ˆzH
+k+1 = Gk(ˆzH
+k ).
+(D.6)
+The pairs
+ ˆzΦ
+k , fH(ˆzΦ
+k , uk)
+
+belong to Q by definition, so ∥ˆFk(ˆzΦ
+k ) −Fk(ˆzΦ
+k )∥≤ε.
+Rollout through Φ. Adding and subtracting Fk(ˆzΦ
+k ), and using that Fk is L-Lipschitz,
+∥ˆzΦ
+k+1 −zk+1∥≤∥ˆFk(ˆzΦ
+k ) −Fk(ˆzΦ
+k )∥+ ∥Fk(ˆzΦ
+k ) −Fk(zk)∥
+≤ε + L ∥ˆzΦ
+k −zk∥.
+(D.7)
+Unrolling this recursion from ˆzΦ
+0 = z0 gives
+∥ˆzΦ
+K −zK∥≤ε
+X
+k<K
+Lk = εSK.
+(D.8)
+HWM rollout. By the definition of the gap, Gk(z) = Fk(z) −∆(z, uk). Hence
+∥ˆzH
+k+1 −zk+1∥= ∥Fk(ˆzH
+k ) −Fk(zk) −∆(ˆzH
+k , uk)∥
+≤L ∥ˆzH
+k −zk∥+ ∥∆(ˆzH
+k , uk)∥,
+(D.9)
+and unrolling from ˆzH
+0 = z0,
+∥ˆzH
+K −zK∥≤
+X
+k<K
+LK−1−k ∥∆(ˆzH
+k , uk)∥.
+(D.10)
+23
+
+
+From latents to costs. Because the cost is β-Lipschitz,
+ ˆJΦ(U) −J(U)
+ ≤β ∥ˆzΦ
+K −zK∥≤β ε SK,
+(D.11)
+and the same step turns the HWM bound into the second inequality. For the planner’s cost mink∥zk −zg∥2,
+the same argument applies to every prefix: the first bound is unchanged because Sk ≤SK, and the second
+holds with the largest of its prefix sums, maxk≤K
+P
+j<k Lk−1−j∥∆(ˆzH
+j , uj)∥.
+Near-optimal plans. Let UΦ minimise ˆJΦ up to δ, i.e. ˆJΦ(UΦ) ≤infU ˆJΦ(U) + δ. For every plan U ⋆,
+J(UΦ) ≤ˆJΦ(UΦ) + βεSK
+(first bound)
+≤ˆJΦ(U ⋆) + δ + βεSK
+(UΦ is δ-optimal for ˆJΦ)
+≤J(U ⋆) + 2βεSK + δ
+(first bound).
+(D.12)
+Taking the infimum over U ⋆gives the claim.
+Remark 2 (Scope). (a) Uniform versus average error. The assumption is a bound on Q, the inputs that
+the planner’s rollouts query, not on the training distribution. Regression controls the average error where
+practice put data; an optimiser can steer rollouts to inputs where Φ is wrong in its favour, so the proposition
+is conditional: if the landing model is accurate where the planner looks, the planning error is controlled.
+Re-collecting practice with the current planner (Alg. 1) moves data to those inputs, and the ensemble spread
+we log is a diagnostic of where it is missing.
+(b) A surrogate objective. J is the cost of the deterministic mean recursion (Gögl and Yau, 2026). With
+stochastic landings Zk and a cost c,
+E[Zk+1] = E[Fk(Zk)]̸ = Fk(E[Zk])
+unless Fk is affine,
+E[c(ZK)]̸ = c(E[ZK])
+for a nonlinear cost,
+(D.13)
+so J is neither the expected cost of the closed loop nor the cost of its mean trajectory; the three coincide
+when landings are deterministic. The proposition therefore bounds a planning error in latent cost, as both
+planners use point predictions (Huang, 2026; Giakoumoglou et al., 2026); it does not bound the success rate.
+(c) Upper bounds. The second inequality says that the HWM rollout can be wrong by the accumulated gap,
+not that it is: a gap that shifts the cost of every plan equally leaves the chosen plan unchanged. That the loss
+can be real is shown by Proposition 3(ii) and, empirically, by Sec. 5.
+D.3
+Proposition 3 (correct, do not penalise)
+Proof. Setup. Write zg = z + De with ∥e∥= 1. By symmetry all optimal commands lie on the ray z + se,
+s ≥0. Commanding z + se lands the agent at
+φ(z, z + se) = z + αs e,
+at distance
+∥φ(z, z + se) −zg∥= |D −αs|
+(D.14)
+from the goal. Each planner chooses s ∈[0, R] to minimise its own predicted cost.
+(i) Planning through Φ = φ. The planner predicts the landing correctly and solves
+min
+0≤s≤R (D −αs)2.
+(D.15)
+Since D ≤αR, the minimiser s = D/α ≤R is feasible, and the agent lands on the goal: the distance is 0.
+(ii) HWM. The planner predicts that the agent lands on its command z + se and minimises (D −s)2. It
+commands s = D, i.e. zg itself, and the agent lands at distance
+|D −αD| = (1 −α)D.
+(D.16)
+(iii) HWM with a miss penalty. The penalty of commanding z + se is its squared miss,
+κ(z, z + se) = ∥(z + αs e) −(z + se)∥2 = (1 −α)2s2,
+(D.17)
+24
+
+
+so the planner minimises (D −s)2 + λ(1 −α)2s2, a convex quadratic in s. Setting its derivative to zero,
+−2(D −s) + 2λ(1 −α)2s = 0
+=⇒
+s =
+D
+1 + λ(1 −α)2 < D
+(λ > 0, α < 1).
+(D.18)
+The agent lands at distance
+D −αs =
+
+1 −
+α
+1 + λ(1 −α)2
+
+D > (1 −α)D.
+(D.19)
+(iv) Re-trained high level. A high level re-trained on the agent’s transitions predicts
+f ′
+H(z, u) = φ
+ z, fH(z, u)
+
+= z + α
+ fH(z, u) −z
+
+.
+(D.20)
+Its feasible commands therefore form the ball of radius αR ≥D around z, and, like HWM, it assumes that
+the agent lands on its command. It commands zg, and the agent lands at distance (1 −α)D. If instead
+αR < D ≤R, it commands z + αR e, and the agent lands at distance D −α2R > (1 −α)D, i.e. strictly worse
+than with HWM.
+Receding horizon. Under replanning with one segment per step, the same analysis applies at every step from
+the new state. With D0 = D and Dn the distance after n segments,
+Dn+1 = (1 −α) Dn
+(HWM),
+Dn+1 =
+
+1 −
+α
+1 + λ(1 −α)2
+
+Dn
+(miss penalty),
+D1 = 0
+(planning through Φ).
+(D.21)
+The corrected planner therefore reaches the goal in one segment, while the other two only shrink the distance
+by a constant factor per segment.
+Remark 3 (Goal substitution). Part (i) is a statement about the command that is executed. A planner that
+plans through Φ but replaces its command by zg whenever the plan arrives within one segment executes the
+HWM command of part (ii) and lands at distance (1−α)D: the substitution undoes the compensation exactly
+where the model says it matters. Our LeWM-family planner keeps HWM’s substitution (it sends zg when the
+best plan’s closest predicted landing is the first one), and the released H-JEPA and HWM planners hand the
+goal to the low level in the final replanning interval. Part (i) therefore describes their subgoal segments, in
+which Φ does command farther points (Fig. 3), and not the final approach, which contracts by (1 −α) per
+segment as in (ii). Treating zg as one more candidate command, scored by Φ like any other, restores (i) in
+the final approach; on PointMaze this changes the executed command in 8–32% of the segments and raises
+success by 2.3 points (p < 0.001; App. E).
+Remark 4. The model is deliberately minimal, but its signatures are measurable in the real planners: on
+Push-T at G=150 (three high-level seeds and all evaluation seeds pooled), planning through Φ commands
+subgoals that are farther from the current latent (median squared latent step 143 vs. 97 for the HWM-style
+hierarchy) and makes 32% more progress per segment (mean reduction of the squared latent distance to the
+goal, 20.2 vs. 15.3; Fig. 3, Table 17), while the miss penalty shortens subgoals and lowers success below the
+HWM baseline (Sec. 5).
+D.4
+Landing error, gap and dispersion
+Lemma 1. Let (z, u) follow any distribution, c = fH(z, u) and z′ ∼PL(· | z, c). Then
+ℓ= E∥z′ −c∥2 = E∥∆(z, u)∥2 + E tr Cov(z′ | z, c),
+(D.22)
+and for every measurable g,
+E∥∆(z, u)∥2 ≥ℓ−E∥z′ −g(z, c)∥2.
+(D.23)
+25
+
+
+Proof. Conditionally on (z, c), the mean of z′ is φ(z, c), and φ(z, c) −c = ∆(z, u).
+The bias–variance
+decomposition therefore gives
+E
+
+∥z′ −c∥2  z, c
+
+= ∥∆(z, u)∥2 + tr Cov(z′ | z, c),
+(D.24)
+and taking expectations proves the identity. The conditional mean minimises the squared error, so for every g
+E∥z′ −g(z, c)∥2 ≥E tr Cov(z′ | z, c) = ℓ−E∥∆(z, u)∥2,
+(D.25)
+which rearranges to the inequality.
+The landing error is thus a total error. It can be large with ∆≡0, and a ratio of landing errors under two
+input distributions (the agent’s segments and the demonstrator’s transitions in Table 1) is a ratio of total
+errors, not of mean gaps. The lemma turns any landing model into a certificate for the systematic part: with
+g = Φ evaluated on held-out practice episodes, ℓ−E∥zreal −Φ∥2 is a lower bound on E∥∆∥2 on the practice
+distribution, conservative because Φ’s own estimation error is charged to the dispersion. Table 4 reports it.
+D.5
+Hindsight pseudo-labels
+Fix the controller. Let p(z, c) be the density of executed state-command pairs and
+q(z, x) =
+Z
+p(z, c) PL(x | z, c) dc
+(D.26)
+the density of state-landing pairs. Training Φ with hindsight pseudo-labels of weight w ≥0 minimises
+Rw(Φ) = Ep∥z′ −Φ(z, c)∥2 + w Eq∥x −Φ(z, x)∥2.
+(D.27)
+Lemma 2. Wherever p + wq > 0, the minimiser of Rw is
+Φw(z, x) = (1 −λ) φ(z, x) + λ x,
+λ(z, x) =
+w q(z, x)
+p(z, x) + w q(z, x) ∈[0, 1].
+(D.28)
+Hence the pseudo-labels bias Φ by the fraction λ of the self-landing gap x −φ(z, x), the miss of the controller
+when it is commanded to a point it has landed on:
+Φw(z, x) −φ(z, x) = λ
+ x −φ(z, x)
+
+.
+(D.29)
+Proof. At the input (z, x) the risk is a weighted sum of two quadratics in Φ(z, x),
+p(z, x) E
+
+∥z′ −Φ(z, x)∥2  z, c = x
+
++ w q(z, x) ∥x −Φ(z, x)∥2,
+(D.30)
+whose minimiser is the weighted mean of φ(z, x) and x:
+Φw(z, x) = p(z, x) φ(z, x) + w q(z, x) x
+p(z, x) + w q(z, x)
+= (1 −λ) φ(z, x) + λ x.
+(D.31)
+Subtracting φ(z, x) from both sides gives the bias λ
+ x −φ(z, x)
+
+.
+The bias vanishes if w = 0, at commands that are not landings (q = 0), and for a controller that is idempotent
+on its landings, φ(z, φ(z, c)) = φ(z, c). It is never larger than the HWM error at that command, since Φw lies
+between the true landing mean and the command.
+The undershoot model of Proposition 3 is not idempotent. With φ(z, x) = z + α(x −z),
+Φw(z, x) = (1 −λ)
+ z + α(x −z)
+
++ λ x = z + αw (x −z),
+αw = α + λ(1 −α) ∈[α, 1],
+(D.32)
+so planning through Φw commands s = D/αw and lands at distance
+D −α D
+αw
+=
+
+1 −α
+αw
+
+D,
+(D.33)
+26
+
+
+between the 0 of part (i) and the (1 −α)D of HWM. Pseudo-labels therefore trade a bias towards the HWM
+assumption for a regulariser that keeps Φ near the identity on nearby commands, where practice issues few.
+The consistency statement of the remark after Proposition 1 is for w = 0; with w > 0, Proposition 2 applies
+with ε + supQ λ∥x −φ(z, x)∥in place of ε. We use w = 1 (one pseudo-label per executed pair). On PointMaze,
+re-commanding a landing lands within the controller’s own run-to-run spread, so the self-landing gap, and
+with it the bias, is at the noise floor; without pseudo-labels the planner’s success is unchanged (App. E).
+D.6
+A controller that changes between rounds
+Let rounds r = 1, . . . , n be collected with controllers π(r)
+L , with landing means φr, densities pr(z, c) of executed
+pairs and shares ωr of the pooled data.
+Lemma 3. The minimiser of the pooled risk P
+r ωr Epr∥z′ −Φ(z, c)∥2 is
+¯Φ(z, c) =
+X
+r
+wr(z, c) φr(z, c),
+wr =
+ωr pr
+P
+s ωs ps
+.
+(D.34)
+For the controller in use, with landing mean φ⋆,
+∥¯Φ(z, c) −φ⋆(z, c)∥≤
+max
+r: pr(z,c)>0∥φr(z, c) −φ⋆(z, c)∥=: d(z, c).
+(D.35)
+Proof. Pointwise weighted least squares, as in Lemma 2, gives ¯Φ. Hence
+∥¯Φ −φ⋆∥=
+
+X
+r
+wr (φr −φ⋆)
+ ≤
+X
+r
+wr ∥φr −φ⋆∥≤d,
+(D.36)
+where the equality uses P
+r wr = 1, the first inequality is the triangle inequality for the non-negative weights
+wr, and the last holds because wr = 0 whenever pr(z, c) = 0.
+If only the high level changes between rounds (PointMaze, and every round that updates Φ alone), the
+controller and its kernel are the same, d ≡0, and pooling is exact: the new planner only changes which
+commands are issued. When the low-level model is adapted, the kernel changes, the pooled fit targets a
+mixture of old and new controllers, and LAPA deploys Φ together with a low level that has not yet executed
+a segment; Proposition 2 then holds with ε + supQ d in place of ε. We do not prove that the drift d vanishes
+over rounds. We measure it instead (App. E): the error of the round-0 landing model on segments executed
+with the adapted low level, against its error on segments of the low level it was fit on. Staging the updates
+(adapt the low level, re-collect, then fit Φ), weighting recent rounds or conditioning Φ on the controller version
+would remove the drift at the price of an extra practice round or of data.
+D.7
+What attribution does and does not certify
+Dominant deviation.
+Write the planned shortfall and the model’s error on the executed plan as a = ˆzterm−ˆzsub
+and b = zreal −ˆzterm, so that zreal −ˆzsub = a + b and
+m = ∥a + b∥2 = p + e + 2⟨a, b⟩.
+(D.37)
+Eq. (2) gives
+√m ≤√p + √e ≤2 max
+ √p, √e
+
+.
+(D.38)
+Hence a competence failure (p > e) has p ≥m/4, and a dynamics failure has e ≥m/4: the label names the
+deviation that accounts for at least half of the miss distance. It does not say that the other deviation is small,
+nor does it remove the cross term.
+27
+
+
+The planner’s own verdict.
+Whether the planner expected to reach the subgoal is a different question,
+answered by p ≤τ. The two can disagree in two ways:
+• p ≤τ and e < p: the segment misses although the plan was predicted to arrive and its prediction error
+is below the planned miss (the two deviations add up);
+• p > τ and e ≥p: the segment was predicted to miss, but its prediction was off by even more.
+Table 5 cross-tabulates the failed segments of round-0 practice. We route by dominance and not by the verdict
+because the verdict alone would add Φ on Cube after round 1 (15–20% of failures have p > τ, against 2–3.5%
+with p > e), an update that we evaluated and that does not help there (Sec. 5.4); requiring both would leave
+every round-0 decision at τ = 75 unchanged.
+When a planned shortfall certifies an unreachable subgoal.
+The quantity that decides which level can remove
+a failure is not observed: whether the subgoal is within reach of any action segment. Let the segment dynamics
+be deterministic, z′ = T (z, a), let R(z) = {T (z, a)} be the set of latents reachable in one segment, and
+consider a segment from z commanded to c = ˆzsub, so that √p = ∥M(z, a⋆) −c∥for the executed plan a⋆.
+Proposition 4. Suppose the low-level search is exact up to δ in distance, and its model is accurate up to η
+on every action segment from z:
+∥M(z, a⋆) −c∥≤inf
+a ∥M(z, a) −c∥+ δ,
+sup
+a ∥M(z, a) −T (z, a)∥≤η.
+(D.39)
+Then
+dist
+ c, R(z)
+
+≥√p −η −δ.
+(D.40)
+In particular, if √p > √τ + η + δ, no action segment brings the agent within the reach threshold of c: no
+change of the low level, to its model or to its search, can make the segment succeed, only a different command
+can. Conversely, if dist(c, R(z)) ≤√τ −2η −δ, the executed plan reaches c.
+Proof. For every a, the model error bounds the difference between the predicted and the true distance to c:
+∥M(z, a) −c∥−∥T (z, a) −c∥
+ ≤η.
+(D.41)
+Taking the infimum over a, and using dist(c, R(z)) = infa∥T (z, a) −c∥,
+ inf
+a ∥M(z, a) −c∥−dist
+ c, R(z)
+ ≤η.
+(D.42)
+With the search bound,
+√p ≤inf
+a ∥M(z, a) −c∥+ δ
+≤dist
+ c, R(z)
+
++ η + δ,
+(D.43)
+which is the first claim. For the converse, the executed segment lands at T (z, a⋆), and
+∥T (z, a⋆) −c∥≤∥M(z, a⋆) −c∥+ η = √p + η
+≤dist
+ c, R(z)
+
++ 2η + δ
+≤√τ,
+(D.44)
+so the squared miss m is at most τ and the segment counts as reached.
+With an accurate model and search, then, reachable subgoals are reached and every failure is a certified planned
+miss, which only the high level can remove. The observable model error e = ∥T (z, a⋆) −M(z, a⋆)∥2 ≤η2 is
+the error on the executed plan only and bounds η from below; it does not identify the outcome of other action
+segments.
+The rule p > e uses √e as the available proxy for η: when e ≥p the model errs by at least the shortfall it
+predicts, the certificate is void, and the segment is routed to the low level. This is the precise sense in which
+attribution is a heuristic for an unobserved distinction, and why its routing is validated by intervention: every
+update is evaluated in every domain (Sec. 5.4, Fig. 5), and the update it selects is the one that helps.
+28
+
+
+E
+Checks of the Assumptions
+The analysis of Sec. 3 rests on quantities that practice data can test. This appendix reports them for the
+LeWM family, from the logged segments of the main study and from dedicated runs.
+E.1
+Systematic part of the landing error
+Table 4 applies Lemma 1 to the held-out practice episodes of the round-0 landing models. At least a fifth
+(TwoRoom) and up to two thirds (Cube, PointMaze) of the landing error is a systematic gap that a landing
+model can learn, so the ratios of Table 1, which compare total errors, are not explained by a noisy low level
+alone.
+Table 4 How much of the landing error is systematic. ℓ: landing error of the HWM assumption on held-out round-0
+practice episodes; the held-out error of Φ bounds the dispersion of the landing from above, so their difference is a lower
+bound on the mean squared gap E∥∆∥2. Means over three high-level seeds; the share is the range over seeds.
+ℓ
+held-out error of Φ
+lower bound on E∥∆∥2
+share of ℓ(%)
+Push-T
+70
+47
+23
+27–36
+Cube
+256
+99
+157
+57–69
+TwoRoom
+147
+108
+39
+22–29
+Scene†
+114
+47
+68
+51–68
+PointMaze†
+301
+108
+193
+61–66
+E.2
+The planner’s verdict and the dominant deviation
+Table 5 splits the failed segments of round-0 practice by the two criteria compared in App. D.7: the planner’s
+verdict (p > τ) and the dominant deviation (p > e). Figs. 10 and 11 (App. B) show these segments.
+Table 5 Failed segments of round-0 practice by the planner’s verdict and the dominant deviation (% of failed segments, mean
+over three high-level seeds, τ = 75). LAPA routes by the dominant deviation (p > e); the last column is the share a
+rule based on the verdict alone would use.
+predicted to miss (p > τ)
+predicted to reach (p ≤τ)
+share over seeds
+p > e
+e ≥p
+p > e
+e ≥p
+p > e (LAPA)
+p > τ
+Push-T
+10.2
+2.4
+26.9
+60.4
+36.6–37.7
+11.2–13.4
+Cube
+0.8
+3.4
+0.0
+95.8
+0.6–1.0
+4.0–4.6
+TwoRoom
+10.0
+10.6
+1.0
+78.3
+10.2–11.6
+20.0–21.9
+Scene†
+1.5
+0.5
+0.5
+97.6
+1.8–2.1
+1.8–2.0
+PointMaze†
+75.3
+16.2
+1.0
+7.5
+74.7–77.8
+91.1–92.4
+E.3
+Drift of the landing kernel under low-level adaptation
+Table 6 tests the concern of App. D.6 on held-out evaluation tasks with the HWM-style planner, so that the
+commands differ only through the visited states: Φr0, fit on segments executed with the offline low level M0,
+is evaluated on segments executed with M0 and with the adapted M1. On Push-T, TwoRoom and Scene, Φr0
+is about as accurate on segments of the adapted low level as on those it was fit on (54 and 54, 93 and 91, 54
+and 60), and more accurate than a model fit on half of the new segments: there the drift d of Lemma 3 is
+small against the gap. On Cube, its error rises from 96 to 146 while ℓbarely changes (252 and 232). Low-level
+adaptation, which cuts Cube’s low-level model error tenfold (Table 19), changes the landing kernel there,
+which is the case Lemma 3 warns about.
+29
+
+
+Table 6 The round-0 landing model on segments of the adapted low level. Mean squared landing error; ℓis the error of the
+HWM assumption. Last two columns: on a held-out half of the M1 tasks, a landing model fit on the other half of the
+M1 segments (one member, 3k steps, no pseudo-labels) against Φr0.
+segments of M0
+segments of M1
+M1, held-out half
+ℓ
+Φr0
+ℓ
+Φr0
+Φ fit on M1
+Φr0
+Push-T
+79
+54
+75
+54
+62
+55
+TwoRoom
+119
+93
+102
+91
+101
+90
+Cube
+252
+96
+232
+146
+161
+146
+Scene†
+106
+54
+102
+60
+64
+60
+E.4
+Re-commanding landings
+Hindsight pseudo-labels are unbiased if the controller lands where it is re-commanded (Lemma 2). We test
+this directly on PointMaze, where the simulator state can be reset. At each segment of 30 practice episodes
+(high-level model 0, G ∈{50, 100}, round-0 planner or planner with Φ) the agent executes its command c
+and lands at y; from the same state it then executes the command y and lands at y′, and executes c once
+more and lands at y′′, a second draw of the CEM planner’s random stream; the episode continues from
+y. Re-commanding a landing lands within the controller’s own run-to-run spread of that landing (Table 7;
+Table 7
+Re-commanding a landing on PointMaze (subgoal segments; squared latent distance, τ = 75). The HWM
+assumption ∥y −c∥2 against the self-landing gap ∥y′ −y∥2, which hindsight pseudo-labels assume to be zero, and the
+controller’s run-to-run spread for one command, ∥y′′ −y∥2.
+subgoal c: ∥y −c∥2
+re-commanded landing: ∥y′ −y∥2
+same command again: ∥y′′ −y∥2
+planner
+segments
+median
+mean
+≤τ (%)
+median
+mean
+≤τ (%)
+median
+mean
+≤τ (%)
+round 0, G=50
+65
+236
+223
+12
+1.73
+40
+92
+1.95
+50
+83
+round 0, G=100
+164
+232
+221
+12
+1.97
+28
+92
+1.89
+33
+89
+with Φ, G=50
+66
+169
+176
+17
+1.32
+32
+92
+1.13
+31
+91
+with Φ, G=100
+169
+216
+209
+15
+1.63
+29
+92
+1.35
+40
+87
+medians 1.3–2.0 against 1.1–2.0, 92% within τ against 83–91%), whereas the subgoal misses the landing by a
+median of 169–236 (12–17% within τ). On PointMaze the controller is thus idempotent on its landings up to its
+own noise, the condition under which the pseudo-labels are unbiased. The undershoot model of Proposition 3
+violates this condition by construction, because it undershoots every command, including reachable ones; the
+measured controller undershoots the subgoals it cannot reach and reaches the points it has reached before.
+E.5
+Goal hand-off and pseudo-labels in the planner
+Table 8 evaluates two variants of the round-0 planner with Φ on the 1,000 held-out PointMaze tasks, each
+against the direct hand-off of the body (when the best plan arrives within one segment, the low level receives
+zg itself), run on the same server with the same CEM random streams (verified hand-off: high-level models
+0–2; no pseudo-labels: model 0). Φ-verified hand-off : when the best plan’s first landing is its closest (k⋆= 0),
+zg is sent only if Φ predicts that it lands at least as close to the goal as the optimised subgoal (Remark 3).
+No pseudo-labels: Φ refit on the same round-0 practice without hindsight pseudo-labels (w = 0; held-out error
+on executed pairs 101 instead of 113). The verified hand-off changes the executed command in 48–68% of
+the k⋆= 0 segments (8–32% of all segments) and raises success by +2.3 points pooled ([1.1, 3.6], p < 0.001),
+with gains at G = 25, 50 and 150 (+2.9, +2.8 and +3.7; p ≤0.022). Restoring Proposition 3(i) in the final
+approach thus pays off as the proposition predicts. The results in the body use the direct hand-off, which was
+fixed before the held-out domains were added, so they do not include this gain; changing the rule afterwards
+would void the held-out protocol. Proposition 3(i) is stated for their subgoal segments (Remark 3). Dropping
+the pseudo-labels changes pooled success by +0.4 points (n.s.); the only significant difference per goal offset
+favours them (−7.2 at G=50, p = 0.044). The body uses w = 1, the setting fixed before this test.
+30
+
+
+Table 8 Planner variants on PointMaze (success in %, 250 tasks per goal offset and high-level model; ∆: paired difference
+to the direct hand-off on the same models, tasks, server and CEM random streams, in points, bootstrap 95% CI over
+tasks and sign test on discordant tasks). Direct hand-off: success over models 0–2. Changed: share of all segments in
+which the verified hand-off sent the optimised subgoal instead of zg.
+direct
+Φ-verified hand-off (models 0–2)
+no pseudo-labels (model 0)
+success success changed
+∆[95% CI]
+p success
+∆[95% CI]
+p
+G=25
+46.8
+49.7
+31.5 +2.9 [+1.3, +4.7] <0.001
+47.6 +4.0 [-2.4, +10.4] 0.275
+G=50
+38.7
+41.5
+12.9 +2.8 [+0.5, +5.1]
+0.022
+33.6
+-7.2 [-14.0, -0.4] 0.044
+G=100
+34.9
+34.7
+7.8
+-0.3 [-3.2, +2.7]
+0.929
+38.0 +4.8 [-1.2, +11.2] 0.169
+G=150
+42.4
+46.1
+8.9 +3.7 [+0.8, +6.7]
+0.018
+41.6
++0.0 [-6.0, +6.0] 1.000
+pooled
+40.7
+43.0
+– +2.3 [+1.1, +3.6] <0.001
+40.2
++0.4 [-2.7, +3.5] 0.854
+F
+Implementation Details
+F.1
+World models and low-level planner
+All domains use LeWM (Maes et al., 2026): a ViT-tiny/14 encoder at 224 × 224 pixels whose CLS token is
+projected to a 192-dimensional latent, an autoregressive transformer predictor (6 layers, 16 heads, MLP width
+2048) over a three-frame history, and an action encoder that embeds one action token of five primitive actions.
+For Push-T, Cube and TwoRoom we use the released checkpoints and datasets; for Scene and PointMaze we
+train LeWM ourselves with the official recipe (App. A). The world model stays frozen except in low-level
+adaptation.
+The low level is LeWM’s CEM planner under its public evaluation protocol: a plan is five action tokens (25
+primitive steps), CEM uses 300 samples, 30 iterations and 30 elites with an initial standard deviation of 1 in
+the standardised action space, the cost is the squared distance between the predicted terminal latent and
+the target, and the elite mean of the last iteration is executed open loop for the whole segment. Primitive
+actions are de-standardised with the population mean and standard deviation of the offline actions. The weak
+controller of the controller-strength study uses 50 samples, 10 iterations and 5 elites.
+Table 9 Hyperparameters (identical in all domains unless stated).
+Component
+Setting
+Value
+World model (LeWM)
+encoder / latent
+ViT-tiny/14 at 2242 / 192-d CLS projection
+predictor
+6 layers, 16 heads, MLP 2048, history 3 frames
+action token
+5 primitive actions (frameskip 5)
+Low-level planner
+CEM
+300 samples, 30 iterations, 30 elites, init. std 1
+horizon / execution
+5 tokens = 25 steps, executed open loop
+weak controller (App. H.3)
+50 samples, 10 iterations, 5 elites
+High level fH
+macro encoder
+MLP 25|a| →512 →512 →8, non-affine BatchNorm
+predictor
+residual MLP, 4 blocks of width 1024, FiLM by u
+training
+AdamW 3 · 10−4, wd 10−4, batch 2048, 3-segment free rollouts
+steps
+Push-T 8k (of 30k schedule), others 10k
+High-level planner
+CEM
+1000 samples, 20 iterations, 50 elites, K = 6, u ∈[−3, 3]8
+Landing model Φ
+network
+3-layer MLP, width 1024, LayerNorm, GELU, zero-init residual
+ensemble / data
+5 bootstrap members, hindsight pseudo-labels (w = 1)
+training
+AdamW 5 · 10−4, wd 10−4, batch 512 per member, 6k steps
+Low-level adaptation
+trained parts
+predictor, action encoder, prediction projector
+training
+AdamW 3 · 10−5, batch 256 (half agent, half demonstrator), 3k steps
+Miss penalty κ
+network / training
+as Φ (5 members), 4k steps, learning rate 10−3, λ = 0.3
+Relabelled fH
+training
+predictor only, AdamW 10−4, 1:1 agent/demonstrator, best held-out
+landing
+Attribution
+reach threshold / routing
+τ = 75, ρH = 5%, ρL = 50%
+Practice
+per round
+600 episodes (G ∈{50, 100, 150}); TwoRoom 400 (G ∈{50, 100})
+Evaluation
+tasks
+250 per goal offset (5 seeds × 50), budget 2G, 3 high-level seeds
+31
+
+
+F.2
+High level
+The HWM-style high level shares the low level’s latent space. A macro encoder (MLP 25·|a| →512 →512 →8
+with GELU, followed by a non-affine batch normalisation) maps the five action tokens of a segment to a macro-
+action u ∈R8; normalising u lets the planner search u ∼N(0, I). The predictor fH(z, u) = z + W LN(h4)
+is a residual MLP with four blocks of width 1024 in which u modulates every block (FiLM-style scale and
+shift), and whose output layer is zero-initialised. Both are trained jointly on free three-segment rollouts of
+the training split with the mean squared latent error (AdamW, learning rate 3 · 10−4, weight decay 10−4,
+batch 2048, 1k warm-up steps and cosine decay, Gaussian input noise of standard deviation 0.05 on the start
+latent); Push-T trains for 8k of a 30k-step schedule, all other domains for 10k steps. The checkpoint with the
+lowest held-out loss is kept. The high-level planner runs CEM over K = 6 macro-actions (1000 samples, 20
+iterations, 50 elites, u clipped to [−3, 3]) with cost mink∥zk −zg∥2; when the best plan’s closest predicted
+landing is the first one (k⋆= 0), it sends the goal itself to the low level, with or without Φ (Remark 3).
+F.3
+Landing model, low-level adaptation and baselines
+Φ.
+Three-layer MLP (width 1024, LayerNorm, GELU) on [zt, ˆzsub, ˆzsub −zt] with a zero-initialised residual
+output (Eq. 3); five members trained on bootstrap resamples of the practice segments for 6k steps (AdamW,
+learning rate 5 · 10−4, weight decay 10−4, batch 512 per member, gradient clipping at 1), with one hindsight
+pseudo-label (zt, zreal) 7→zreal per executed pair and loss weight w = 1 (App. D.5). One-tenth of the practice
+episodes is held out to report the landing error on executed pairs.
+Low-level adaptation.
+The predictor, action encoder and prediction projector of M are fine-tuned for 3k
+steps (AdamW, learning rate 3 · 10−5, batch 256 with half agent segments and half demonstrator windows) on
+the squared error of the five-token open-loop rollout from the segment’s first latent to its last, in evaluation
+mode (batch-norm statistics fixed), so the loss is exactly the planner-time model error. The demonstrator-data
+control uses only demonstrator windows.
+Demonstrator-data Φ.
+The same regression on 100k pairs (zt, fH(zt, enc(at:t+5))) 7→zt+5 from the training
+split: the high level’s prediction for the demonstrator’s own macro-action, and where the demonstrator actually
+went.
+Miss penalty κ.
+An ensemble (5 members, 4k steps, hindsight pairs) regresses the miss m on (zt, ˆzsub); the
+planner adds λ P
+j≤k κ(zj, ˆzj+1) to the cost of reaching step k, with λ = 0.3 chosen on Push-T training tasks
+for seed 0 and reused unchanged.
+Relabelled high level.
+fH’s predictor is fine-tuned on the practice segments relabelled as (zt, enc(a⋆)) 7→zreal,
+i.e. the macro-action the agent actually executed and the latent it actually reached, mixed 1:1 with demonstrator
+windows (3k steps, learning rate 10−4); the macro encoder is frozen so that the search space stays N(0, I),
+and the checkpoint with the lowest held-out landing error is kept. The planner commands and predicts with
+the relabelled model.
+F.4
+Practice, attribution and routing
+Practice tasks are drawn from the training split only (start state of a training episode, goal G steps later),
+with G ∈{50, 100, 150} (TwoRoom: {50, 100}), four seeds and 50 episodes per G, i.e. 600 episodes per round
+(400 on TwoRoom). A segment counts as reached if m ≤τ = 75; failed segments are split by p > e (Eq. 2;
+App. D.7). Only fully executed segments that pursued a subgoal (not the final goal) enter attribution. The
+thresholds are ρH = 5% and ρL = 50%; App. H.5 shows that the decisions are identical for τ ∈{50, 75, 100}.
+G
+Statistical Analysis
+Unit of analysis.
+The unit is the task (G, evaluation seed, start row): 250 tasks per goal offset, identical for
+every method. Each method that depends on the high level is run with each of the three high-level models;
+32
+
+
+a method’s outcome on a task is its success averaged over the high-level seeds it was run with (flat CEM
+has no high level). For a comparison between methods a and b, the per-task difference is averaged over the
+high-level seeds both have. Counting each task once keeps the test valid when the same tasks recur across
+high-level seeds and when a seed-independent baseline is compared with seed-dependent methods; pooling the
+three seeds’ episodes as if they were independent (e.g. in a pooled McNemar test) double-counts tasks and
+overstates significance.
+Tests.
+We report the mean paired difference in success (percentage points), a bootstrap 95% confidence
+interval over tasks (20k resamples), and a two-sided sign-flip permutation test over tasks (200k random sign
+patterns). Comparisons pooled over goal offsets use the union of the tasks. The random stream of each test
+is seeded by the comparison’s name, so adding or removing other comparisons leaves every reported p and
+interval unchanged. Within a domain we Holm-correct over all comparisons and goal offsets; Table 15 gives
+the corrected p-values of the main comparisons. Table markers use uncorrected p < 0.05.
+Seed variability.
+We additionally report, per cell, the standard deviation of the success rate across high-level
+seeds (App. H.1) and per-seed differences for the main comparisons. The standard deviation across high-level
+seeds is at most 6.0 points on Push-T, 3.8 on Cube and 4.8 on TwoRoom for any cell.
+H
+Full Results
+H.1
+Success per goal offset
+Tables 10–13 and 14 report every method at every goal offset, as the mean over three high-level seeds of the
+success on the same 250 held-out tasks, with the largest standard deviation across seeds in the row. Markers:
++/−better/worse than the method the row modifies (for an indented row, the unindented row above it; for
+round k ≥2 of LAPA, round k −1; for the 2× control, round 1), ∗better than the same model trained on
+control data (demonstrator data; for round 2, the 2× control); task-level paired permutation tests, p < 0.05,
+uncorrected.
+Table 10 Push-T (all tasks).
+Goal offset G
+25
+50
+100
+150
+max s.d.
+Flat CEM (LeWM)
+84.4
+43.2
+15.2
+9.6
+–
+HWM-style hierarchy
+79.1
+69.2
+37.2
+24.1
+2.6
++ Φ, demonstrator data
+80.8
+68.5
+32.4−
+21.2
+2.4
++ Φ, agent data
+78.1
+70.0
+45.5+∗
+36.7+∗
+2.7
++ miss penalty κ
+82.9+
+68.0
+25.9−
+15.1−
+1.1
++ relabelled fH
+79.5
+70.4
+36.4
+22.9
+4.8
++ low-level adapt., demonstrator data
+87.1+
+74.8+
+41.7+
+26.8
+4.2
++ low-level adapt., agent data
+86.0+
+76.9+
+42.1+
+28.1+
+5.4
++ both levels, agent data
+84.4+
+74.0+
+52.9+
+42.8+
+2.6
+LAPA, round 1
+84.4+
+74.0+
+52.9+
+42.8+
+2.6
+levels refit on 2× round-0 data
+83.2
+72.7
+53.5
+46.1
+4.0
+LAPA, round 2
+84.4
+76.7∗
+54.0
+50.0+
+3.7
+LAPA, round 3
+83.5
+77.2
+54.1
+52.9
+6.0
+LAPA, round 4
+83.2
+74.9
+58.4+
+53.5
+4.2
+H.2
+Main comparisons per high-level seed
+Table 15 gives, for the longest goal offset of every domain, the task-level paired difference with its bootstrap
+95% CI, the permutation p-value, the Holm-corrected p-value over all comparisons and goal offsets of the
+domain, and the difference for each high-level seed separately.
+33
+
+
+Table 11 OGBench Cube (non-trivial tasks). Rounds 1–2 update the low level only. Once low-level adaptation has
+removed enough dynamics failures, competence failures exceed ρH for some high-level seeds, and LAPA also refits Φ
+for them: for two of the three seeds in round 3 and for the third in round 4 (Table 18).
+Goal offset G
+25
+50
+100
+150
+max s.d.
+Flat CEM (LeWM)
+45.2
+39.6
+36.4
+15.6
+–
++ low-level adapt., agent data
+54.8+∗
+42.0
+38.3
+15.3
+1.7
+HWM-style hierarchy
+46.8
+42.4
+31.3
+18.9
+1.6
++ Φ, demonstrator data
+46.4
+42.8
+31.5
+20.8
+1.8
++ Φ, agent data
+45.5
+40.5
+30.0
+19.5
+1.5
++ miss penalty κ
+46.9
+39.7−
+33.1
+17.7
+0.8
++ relabelled fH
+46.8
+39.7−
+32.5
+19.7
+1.8
++ low-level adapt., agent data
+51.5
+43.5
+35.7+
+23.6+
+3.0
++ both levels, agent data
+50.7
+41.3
+33.6
+22.3
+3.6
+LAPA, round 1
+51.5
+43.5
+35.7+
+23.6+
+3.0
+levels refit on 2× round-0 data
+53.5
+44.5
+35.7
+23.9
+1.4
+LAPA, round 2
+57.2+∗
+44.5
+37.9
+25.5
+3.8
+LAPA, round 3
+51.9−
+44.4
+37.1
+23.7
+3.1
+LAPA, round 4
+53.3
+43.6
+37.3
+24.3
+3.4
+Table 12 TwoRoom (non-trivial tasks; episodes last at most 101 steps, so G ≤100).
+Goal offset G
+25
+50
+100
+max s.d.
+Flat CEM (LeWM)
+82.4
+46.0
+10.0
+–
+HWM-style hierarchy
+78.7
+79.6
+73.2
+4.3
++ Φ, demonstrator data
+80.5
+77.7
+67.3−
+4.8
++ Φ, agent data
+77.1
+77.6
+80.4+∗
+2.4
++ miss penalty κ
+78.9
+60.3−
+23.7−
+2.7
++ relabelled fH
+80.4
+79.9
+80.4+
+1.4
++ low-level adapt., demonstrator data
+82.1+
+77.9
+75.1
+3.2
++ low-level adapt., agent data
+83.5+
+82.4∗
+78.9+∗
+4.2
++ both levels, agent data
+81.2
+83.2+
+86.3+
+2.3
+LAPA, round 1
+81.2
+83.2+
+86.3+
+2.3
+levels refit on 2× round-0 data
+81.5
+84.8
+84.4
+1.6
+LAPA, round 2
+82.8
+86.1
+89.2∗
+2.2
+LAPA, round 3
+82.9
+88.5
+92.8+
+3.5
+H.3
+Ablations, data efficiency and the controller study
+What does Φ model?
+Φ is learned from the agent’s executions, so it models the closed loop of the world and
+the agent’s controller. To probe how specific it is to the controller, we repeated round 0 on Push-T with
+a weak low-level CEM (50 samples, 10 iterations, 5 elites; 18× fewer model rollouts). The weak controller
+misses more of its subgoals through its own planning: competence failures are 66–69% of its failed segments,
+against 37–38% for the full controller, and attribution routes its practice to the high level only. Planning
+through Φ helps it as much as the full controller (+7.9 and +12.9 points at G=100 and 150, against +8.3 and
++12.5; Table 16, bottom). Φ also transfers across controllers: Φ learned with the full controller improves the
+weak one by a similar amount (+5.6 and +15.3), and Φ learned with the weak controller improves the full one
+as much as its own Φ (+9.3 and +12.9; difference −1.1 and −0.4, n.s.). The correction is thus mostly about
+the agent class, an MPC planner on an imperfect model, rather than one sampling budget; what matters is
+that it is learned from the agent’s executions and not from the demonstrator’s. In practice, a cheap controller
+can collect the practice.
+H.4
+Planner signatures in every domain
+Table 17 extends Fig. 3 to every domain: for each planner at the longest goal offset, the median squared latent
+step ∥ˆzsub −zt∥2 of the subgoals it commands, the mean reduction of the squared latent distance to the goal
+34
+
+
+Table 13 OGBench Scene (held out; non-trivial tasks).
+Goal offset G
+25
+50
+100
+150
+max s.d.
+Flat CEM (LeWM)
+39.2
+33.2
+22.0
+18.0
+–
++ low-level adapt., agent data
+44.0
+36.3
+24.3
+19.7
+2.2
+HWM-style hierarchy
+32.4
+28.0
+28.4
+27.7
+1.8
++ Φ, demonstrator data
+31.2
+27.5
+29.2
+26.8
+2.4
++ Φ, agent data
+30.8
+28.9
+28.1
+30.8∗
+1.7
++ miss penalty κ
+34.0
+29.2
+25.2
+20.9−
+2.0
++ relabelled fH
+29.9
+29.1
+28.4
+27.5
+1.6
++ low-level adapt., demonstrator data
+28.3
+27.9
+29.6
+25.6
+2.8
++ low-level adapt., agent data
+42.8+∗
+39.2+∗
+36.8+∗
+38.0+∗
+2.6
++ both levels, agent data
+40.0+
+36.7+
+37.2+
+37.5+
+3.5
+LAPA, round 1
+42.8+
+39.2+
+36.8+
+38.0+
+2.6
+levels refit on 2× round-0 data
+46.1
+37.1
+40.3
+38.7
+4.6
+LAPA, round 2
+48.0+
+42.4∗
+37.9
+35.1
+2.1
+Table 14 OGBench PointMaze, medium maze (held out; non-trivial tasks).
+Goal offset G
+25
+50
+100
+150
+max s.d.
+Flat CEM (LeWM)
+29.6
+11.2
+4.8
+5.6
+–
++ low-level adapt., agent data
+26.3−
+9.7
+3.3
+5.7
+0.5
+HWM-style hierarchy
+31.3
+15.5
+7.5
+9.2
+0.8
++ Φ, demonstrator data
+31.3
+16.0
+7.1
+9.7
+0.7
++ Φ, agent data
+46.7+∗
+39.3+∗
+35.3+∗
+46.5+∗
+4.4
++ miss penalty κ
+31.6
+18.4+
+8.4
+10.4
+1.6
++ relabelled fH
+31.6
+15.7
+8.3
+11.2+
+1.1
++ low-level adapt., demonstrator data
+30.5
+14.5
+7.2
+11.2
+0.8
++ low-level adapt., agent data
+26.1−
+13.7
+6.0
+9.2
+0.8
++ both levels, agent data
+45.7+
+39.7+
+32.1+
+40.3+
+4.8
+LAPA, round 1
+46.7+
+39.3+
+35.3+
+46.5+
+4.4
+levels refit on 2× round-0 data
+55.2+
+49.3+
+46.5+
+56.1+
+2.5
+LAPA, round 2
+57.5+
+53.5+
+55.5+∗
+61.2+∗
+2.8
+per executed segment, and the median miss m, pooled over high-level seeds and evaluation seeds. On Push-T
+the ordering is the one of Proposition 3. On TwoRoom, Φ and the relabelled high level both command slightly
+farther subgoals than HWM and both help; the miss penalty halves the subgoal step and collapses. On Cube,
+where the HWM-style subgoals are far off for an agent whose low-level model is wrong (median miss 279), Φ,
+κ and relabelling all shorten the subgoals, and none of them changes success: the bottleneck is the low level,
+as attribution reports.
+H.5
+Failure attribution per domain and round
+Table 18 lists, for every domain, practice round and high-level seed, the share of competence failures among
+the failed subgoal segments of that round’s practice (τ = 75), the mean share of dynamics failures, and the
+update LAPA selects with ρH = 5% and ρL = 50%. Round k is the practice collected with the planner after k
+updates. At round 0 the decisions are identical for τ ∈{50, 75, 100} in all development domains (competence
+shares over the three thresholds and seeds: Push-T 27–46%, Cube 0.6–1.0%, TwoRoom 10–13%). On Cube
+the share grows over the first rounds as low-level adaptation removes dynamics failures, from 0.6–1.0% in
+round 0 to 4.6–7.6% in round 2; it crosses ρH for two of the three seeds in round 2 and for the third in round 3,
+so LAPA also refits Φ for them. On Scene it stays below ρH in rounds 0 and 1 (1.8–4.1%), and both updates
+target the low level only. On PointMaze it is far above ρH in both rounds (74.7–77.8% and 50.8–51.7%) while
+dynamics failures stay below ρL, and both updates target the high level only.
+35
+
+
+Table 15 Main paired comparisons at the longest goal offset, pooled over high-level seeds and per seed (success points).
+Domain (G)
+comparison
+diff. [95% CI]
+p
+pHolm
+seed 0
+seed 1
+seed 2
+Push-T (150)
+Φ (agent) vs. HWM-style
++12.5 [+8.1, +16.9]
+< 10−4
+< 0.001
++13.6
++12.4
++11.6
+Φ (agent) vs. Φ (demonstrator)
++15.5 [+11.1, +19.9]
+< 10−4
+< 0.001
++13.6
++14.8
++18.0
+low level (agent) vs. HWM-style
++4.0 [+0.1, +7.9]
+0.045
+1.000
++8.0
++4.4
+-0.4
+both levels vs. HWM-style
++18.7 [+14.1, +23.3]
+< 10−4
+< 0.001
++20.4
++21.2
++14.4
+LAPA round 2 vs. HWM-style
++25.9 [+20.9, +30.8]
+< 10−4
+< 0.001
++30.0
++26.0
++21.6
+round 2 vs. 2× round-0 data
++3.9 [-0.5, +8.3]
+0.093
+1.000
++9.6
++3.6
+-1.6
+miss penalty κ vs. HWM-style
+−9.1 [-12.5, -5.7]
+< 10−4
+< 0.001
+-7.2
+-9.2
+-10.8
+relabelled fH vs. HWM-style
+−1.2 [-4.7, +2.3]
+0.548
+1.000
++0.4
+-6.0
++2.0
+Cube (150)
+Φ (agent) vs. HWM-style
++0.5 [-1.9, +2.9]
+0.743
+1.000
++1.2
++1.2
+-0.8
+Φ (agent) vs. Φ (demonstrator)
+−1.3 [-4.0, +1.2]
+0.365
+1.000
+-1.2
+-2.4
+-0.4
+low level (agent) vs. HWM-style
++4.7 [+1.2, +8.1]
+0.010
+1.000
++4.8
++7.2
++2.0
+both levels vs. HWM-style
++3.3 [-0.1, +6.8]
+0.073
+1.000
++6.8
++4.8
+-1.6
+LAPA round 2 vs. HWM-style
++6.5 [+3.1, +10.0]
+< 0.001
+0.034
++5.6
++10.0
++4.0
+round 2 vs. 2× round-0 data
++1.6 [-1.5, +4.7]
+0.353
+1.000
++0.4
++3.6
++0.8
+miss penalty κ vs. HWM-style
+−1.2 [-4.3, +1.9]
+0.496
+1.000
+-2.0
++0.4
+-2.0
+relabelled fH vs. HWM-style
++0.8 [-1.5, +3.2]
+0.584
+1.000
++0.4
++0.8
++1.2
+TwoRoom (100)
+Φ (agent) vs. HWM-style
++7.2 [+3.6, +10.8]
+< 0.001
+0.008
++4.8
++6.8
++10.0
+Φ (agent) vs. Φ (demonstrator)
++13.1 [+9.5, +16.7]
+< 10−4
+< 0.001
++9.2
++14.4
++15.6
+low level (agent) vs. HWM-style
++5.7 [+2.7, +8.9]
+< 0.001
+0.034
++2.0
++8.8
++6.4
+both levels vs. HWM-style
++13.1 [+9.3, +16.9]
+< 10−4
+< 0.001
++10.4
++9.2
++19.6
+LAPA round 2 vs. HWM-style
++16.0 [+12.4, +19.7]
+< 10−4
+< 0.001
++12.0
++17.2
++18.8
+round 2 vs. 2× round-0 data
++4.8 [+2.0, +7.6]
+0.001
+0.054
++2.8
++7.2
++4.4
+miss penalty κ vs. HWM-style
+−49.5 [-54.4, -44.5]
+< 10−4
+< 0.001
+-51.6
+-52.0
+-44.8
+relabelled fH vs. HWM-style
++7.2 [+3.7, +10.7]
+< 10−4
+0.004
++5.2
++5.2
++11.2
+Scene (150)
+Φ (agent) vs. HWM-style
++3.1 [-0.4, +6.5]
+0.096
+1.000
++4.0
++2.4
++2.8
+Φ (agent) vs. Φ (demonstrator)
++4.0 [+0.3, +7.7]
+0.043
+1.000
++3.6
++6.8
++1.6
+low level (agent) vs. HWM-style
++10.3 [+6.3, +14.3]
+< 10−4
+< 0.001
++10.4
++10.8
++9.6
+both levels vs. HWM-style
++9.7 [+5.5, +14.1]
+< 10−4
+0.002
++11.6
++8.0
++9.6
+LAPA round 2 vs. HWM-style
++7.3 [+3.3, +11.2]
+< 0.001
+0.022
++10.0
++6.0
++6.0
+round 2 vs. 2× round-0 data
+−3.6 [-7.1, -0.1]
+0.053
+1.000
+-0.8
+-4.4
+-5.6
+miss penalty κ vs. HWM-style
+−6.8 [-10.4, -3.2]
+< 0.001
+0.023
+-4.8
+-8.4
+-7.2
+relabelled fH vs. HWM-style
+−0.3 [-3.6, +3.1]
+0.938
+1.000
++1.6
+-2.8
++0.4
+PointMaze (150)
+Φ (agent) vs. HWM-style
++37.3 [+32.7, +42.0]
+< 10−4
+< 0.001
++38.0
++36.4
++37.6
+Φ (agent) vs. Φ (demonstrator)
++36.8 [+32.1, +41.6]
+< 10−4
+< 0.001
++38.0
++34.8
++37.6
+low level (agent) vs. HWM-style
++0.0 [-2.3, +2.4]
+1.000
+1.000
+-1.2
++0.4
++0.8
+both levels vs. HWM-style
++31.1 [+26.7, +35.6]
+< 10−4
+< 0.001
++30.8
++32.8
++29.6
+LAPA round 2 vs. HWM-style
++52.0 [+47.1, +56.9]
+< 10−4
+< 0.001
++48.4
++53.6
++54.0
+round 2 vs. 2× round-0 data
++5.1 [+1.6, +8.5]
+0.006
+0.205
++0.8
++6.8
++7.6
+miss penalty κ vs. HWM-style
++1.2 [-0.4, +2.9]
+0.225
+1.000
++2.4
++1.6
+-0.4
+relabelled fH vs. HWM-style
++2.0 [+0.3, +3.9]
+0.039
+1.000
++2.0
++1.2
++2.8
+H.6
+Low-level DAgger matrices
+Table 19 reports, for every domain, the median 25-step latent error of the offline low-level model M0, of M1
+adapted on round-0 practice and of M2 adapted on rounds 0–1, on held-out demonstrator segments and on
+held-out segments of the planners π0 (offline hierarchy), π1 (after LAPA’s first update, which plans with M1)
+and π2 (after the second update, which plans with M2). In every domain, each model is accurate on the
+segments it was trained on and on demonstrator segments, but the planner that uses it drives the system into
+states where it is less accurate (bold): the diagonal of the matrix is worse than the entry to its left. Refitting
+on the new planner’s data reduces this error, which is why LAPA re-collects practice with the current planner.
+Re-collection on the held-out domains.
+On the development domains, as much data re-collected by the
+round-1 planner beats refitting on twice the round-0 data (Sec. 5.4). On Scene the two do equally well: pooled
+over goal offsets, round 2 is 0.3 points ahead of the control ([−1.7, 2.3], p = 0.79), ahead at G=50 (+5.3,
+p = 0.01) and behind at G=100 and 150 (−2.4 and −3.6; p = 0.27 and 0.053; Table 13). Table 20 adds the
+control’s model Mcx and planner πcx to the Scene matrix. On Scene, every planner drives the system into
+states where its own model is the least accurate of the four (each bold entry is the largest in its column):
+the planner exploits the errors of the model it optimises. Re-collection removes the errors that the previous
+planner exploited (on π1’s segments, M2 has error 27, against 57 for Mcx and 78 for M1), but the new planner
+finds new ones of about the same size, 69 for π2 with M2, as does the control’s planner with its own model
+36
+
+
+Table 16 Push-T. Top: Φ design choices and practice budget (each row trained on the round-0 practice of the same
+three high-level seeds). Bottom: the same hierarchy with a weak (50 samples, 10 iterations, 5 elites) or the full low-level
+CEM, and Φ learned with either controller. Markers compare with the first row of each block.
+Push-T, goal offset G
+50
+100
+150
+HWM-style hierarchy
+69.2
+37.2
+24.1
++ Φ (5 members, hindsight pairs, residual; 600 episodes)
+70.0
+45.5+
+36.7+
++ Φ, one member
+–
+41.9
+32.8
++ Φ, no hindsight pairs
+–
+40.9−
+35.2
++ Φ, direct (non-residual) prediction
+–
+30.8−
+23.1−
++ Φ, 300 practice episodes
+–
+46.1
+34.8
++ Φ, 150 practice episodes
+–
+42.7
+32.1
+Weak controller (CEM 50/10/5): hierarchy
+59.6
+33.6
+19.3
++ Φ learned with the weak controller
+58.5
+41.5+
+32.3+
++ Φ learned with the full controller
+58.7
+39.2+
+34.7+
+Full controller (CEM 300/30/30): hierarchy
+69.2
+37.2
+24.1
++ Φ learned with the full controller
+70.0
+45.5+
+36.7+
++ Φ learned with the weak controller
+67.2
+46.5+
+37.1+
+Flat CEM, weak controller
+37.6
+11.6
+8.4
+Flat CEM, full controller
+43.2
+15.2
+9.6
+(75). Neither refit makes the model more robust to its own planner, and the success difference between them
+is small. On PointMaze, where both rounds refit only Φ, re-collected data beats the control by 5.1 points
+pooled over goal offsets ([3.3, 6.9], p < 10−4), by 8.9 at G=100 and by 5.1 at G=150 (Table 14). Re-collection
+thus pays off in four of the five domains; we do not claim it for Scene.
+I
+The Released HWM Implementation
+We also measured the competence gap and the attribution in an implementation we did not write, the released
+HWM code and checkpoints (Zhang et al., 2026b) on Diverse Maze (PLDM world model; 25 maps, medium
+and hard tasks, 40 trials each).
+Reproduction.
+The released code reproduces HWM’s advantage over flat planning: HWM reaches 90% on
+medium and 90% on hard tasks, flat PLDM 57.5% and 52.5% (the paper reports 95%/83% for HWM and
+84%/44% for flat PLDM).
+Gap.
+We loaded HWM’s position prober for the level-1 latent (prober error 0.05 cells) and decoded every
+macro-step’s subgoal, the low level’s predicted terminal latent and the latent actually reached. After one
+macro-step the agent lands 0.52 cells (RMS) from its subgoal, against 0.35 cells for the high level’s prediction
+on held-out demonstrator transitions: a factor of 2–3 in squared error, close to TwoRoom (2.3×) and far
+below Cube, Scene and PointMaze.
+Attribution.
+Among failed macro-steps, competence failures make up 82–95% (medium) and 77–95% (hard)
+for thresholds of 0.5–1 cell: the low level’s model is accurate (median model error 0.05 cells2), but its own
+plan already stops short of the subgoal. In the released implementation, attribution would therefore route
+practice data to the high level, the opposite of Cube and the same direction as Push-T.
+37
+
+
+Table 17 Planner signatures at the longest goal offset (squared latent distances; segments of all high-level and evaluation
+seeds pooled; planners with fewer than 500 logged segments omitted).
+Domain (G)
+planner
+subgoal step
+progress
+miss
+success
+Push-T (150)
+HWM-style hierarchy
+97
+15.3
+72
+24.1
++ Φ, agent data
+143
+20.2
+63
+36.7
++ Φ, demonstrator data
+93
+14.2
+71
+21.2
++ miss penalty κ
+74
+11.4
+63
+15.1
++ relabelled fH
+93
+14.2
+72
+22.9
+LAPA, round 2
+152
+26.9
+53
+50.0
+Cube (150)
+HWM-style hierarchy
+297
+6.7
+279
+18.9
++ Φ, agent data
+192
+7.9
+171
+19.5
++ miss penalty κ
+204
+7.5
+188
+17.7
++ relabelled fH
+201
+8.5
+174
+19.7
++ low-level adaptation
+303
+10.6
+257
+23.6
+TwoRoom (100)
+HWM-style hierarchy
+305
+12.1
+77
+73.2
++ Φ, agent data
+329
+12.3
+89
+80.4
++ Φ, demonstrator data
+289
+11.1
+82
+67.3
++ miss penalty κ
+153
+7.7
+131
+23.7
++ relabelled fH
+335
+13.0
+83
+80.4
++ both levels
+330
+13.8
+68
+86.3
+Scene (150)
+HWM-style hierarchy
+136
+7.6
+106
+27.7
++ Φ, agent data
+140
+7.9
+91
+30.8
++ Φ, demonstrator data
+136
+7.5
+105
+26.8
++ miss penalty κ
+139
+7.5
+110
+20.9
++ relabelled fH
+129
+8.3
+93
+27.5
++ low-level adaptation
+137
+10.0
+98
+38.0
++ both levels
+145
+9.7
+87
+37.5
+LAPA, round 2
+134
+10.4
+96
+35.1
+PointMaze (150)
+HWM-style hierarchy
+342
+3.0
+304
+9.2
++ Φ, agent data
+351
+6.6
+203
+46.5
++ Φ, demonstrator data
+341
+3.1
+303
+9.7
++ miss penalty κ
+237
+4.3
+156
+10.4
++ relabelled fH
+343
+2.9
+299
+11.2
++ low-level adaptation
+326
+3.8
+290
+9.2
++ both levels
+341
+6.2
+176
+40.3
+LAPA, round 2
+357
+9.6
+182
+61.2
+38
+
+
+Table 18 Competence failures as a share of failed subgoal segments, per practice round and high-level seed.
+Domain
+round
+seed 0
+seed 1
+seed 2
+dynamics (mean)
+update
+Push-T
+0
+37.7%
+36.6%
+37.2%
+62.8%
+both
+1
+38.7%
+40.9%
+37.8%
+60.9%
+both
+2
+44.4%
+45.6%
+42.1%
+56.0%
+both
+3
+45.4%
+41.1%
+44.8%
+56.2%
+both
+Cube
+0
+0.6%
+0.8%
+1.0%
+99.2%
+low
+1
+1.9%
+2.0%
+3.5%
+97.5%
+low
+2
+4.6%
+7.5%
+7.6%
+93.4%
+both/low
+3
+9.0%
+4.7%
+2.9%
+94.5%
+both/low
+TwoRoom
+0
+10.2%
+11.6%
+11.4%
+88.9%
+both
+1
+10.2%
+16.3%
+8.2%
+88.4%
+both
+2
+6.7%
+7.4%
+5.8%
+93.4%
+both
+Scene
+0
+2.1%
+1.8%
+1.9%
+98.1%
+low
+1
+4.1%
+2.5%
+3.2%
+96.7%
+low
+PointMaze
+0
+74.7%
+76.5%
+77.8%
+23.7%
+high
+1
+51.7%
+51.4%
+50.8%
+48.7%
+high
+Table 19 Median 25-step latent error of the low-level models on demonstrator segments and on held-out segments of
+the planners of LAPA, mean over high-level seeds. Bold: each model on the segments of the planner that uses it.
+Domain
+model
+demonstrator
+π0
+π1
+π2
+Push-T
+M0 (offline)
+5.8
+27
+24
+23
+M1 (+ round 0)
+3.3
+13
+19
+18
+M2 (+ rounds 0–1)
+3.3
+13
+16
+17
+Cube
+M0 (offline)
+3.4
+257
+225
+209
+M1 (+ round 0)
+2.9
+26
+199
+168
+M2 (+ rounds 0–1)
+3.5
+25
+93
+180
+TwoRoom
+M0 (offline)
+18
+98
+141
+153
+M1 (+ round 0)
+3.8
+32
+70
+76
+M2 (+ rounds 0–1)
+4.7
+30
+50
+60
+Scene
+M0 (offline)
+1.3
+103
+60
+62
+M1 (+ round 0)
+2.1
+15
+78
+57
+M2 (+ rounds 0–1)
+2.4
+12
+27
+69
+Table 20 Scene: the matrix of Table 19 with the re-collection control, the round-1 low level refit on twice the round-0
+data (Mcx) and its planner πcx. Bold: each model on the segments of the planner that uses it.
+Domain
+model
+demonstrator
+π0
+π1
+π2
+πcx
+Scene
+M0 (offline)
+1.3
+103
+60
+62
+57
+M1 (round 0)
+2.1
+15
+78
+57
+67
+M2 (rounds 0–1)
+2.4
+12
+27
+69
+29
+Mcx (2× round 0)
+2.2
+11
+57
+51
+75
+39
+
+
+J
+H-JEPA: Setup and Full Results
+This section details the experiments with the second family of hierarchies (Sec. 5). Every model and planner
+is the released one; we add only the three components of Sec. 4, with the settings fixed on the development
+domains of the LeWM family.
+Model, planners and checkpoints.
+H-JEPA (Zhang et al., 2026a) learns one latent space per level end-to-end.
+On FourRoom (a point agent in four rooms connected by doors, some of which are closed; images as input)
+we use the three released two-level checkpoints (seeds 42, 43 and 44), each with its released planners and
+evaluation configuration, unchanged: both levels plan with gradient-based solvers; level 2 has a 4-dimensional
+latent macro-action and one level-2 step covers two level-1 action blocks of five steps, so the planner replans
+every 10 environment steps, which is exactly one level-2 step. A segment is therefore one replanning interval,
+and the subgoal of a segment is level 2’s first predicted latent. The seed-42 checkpoint solves 86% of the
+50 official evaluation tasks in our runs of the released code, and 86% of our 100 new tasks of the same
+distribution (Table 23). The flat baseline is the released single-level LeWM of the same seed under the released
+configuration.
+Tasks.
+We drew new tasks with the released generator and its deterministic expert, one active distractor
+and the official data configuration, so that no task was seen when the checkpoints were selected. Evaluation:
+100 tasks whose goal is two rooms away (75 expert steps; the official distribution) with the official budget of
+210 steps; the same tasks with a budget of 120 steps; 100 tasks whose goal is three rooms away with a door
+closed (85 expert steps, budget 240); and 100 two-room tasks with 90 expert steps (budget 250). Budgets are
+2.8× the expert length, as in the official configuration. Practice tasks come from the same generator with
+other seeds (two-room tasks of 75 steps and three-room tasks of 100 steps, 100 each per round). All three
+checkpoints are evaluated on the same tasks, and every method uses the same task files; as in the rest of the
+paper, a task’s outcome is averaged over checkpoints and paired differences are tested over tasks (App. G).
+Components.
+Φ maps the level-2 latent at the start of a segment and the commanded level-2 subgoal to the
+level-2 latent reached 10 steps later. It uses the architecture and training of the paper’s Φ (residual correction
+initialised at zero, ensemble of five bootstrap members, 6k AdamW steps, batch 512, hindsight pairs) and
+plugs into the level-2 rollout exactly as in Eq. (4): the commanded subgoal stays level 2’s raw prediction, and
+the cost is evaluated on predicted landings. For attribution, the level-1 plan’s predicted terminal observation
+is encoded to level 2, so that the planned miss p, the model error e and the miss m of Eq. (2) live in the
+latent in which subgoals are commanded. H-JEPA’s level-2 latent has its own scale, so we transfer τ by
+the rule that gave τ = 75 in our hierarchy, a quarter of the median commanded subgoal step of round-0
+practice, which gives τ = 4.3, 7.3 and 7.8 for the three checkpoints; τ is then fixed. Low-level adaptation
+fine-tunes level 1’s predictor and action embedder (encoders frozen) on executed segments mixed 50/50 with
+demonstrator windows, with the planner’s own objective (level-1 latent error after rolling out the executed
+action blocks), as in App. F. Each practice round has 200 episodes; ρH = 5% and ρL = 50% are unchanged.
+The demonstrator-data controls train Φ on 100k demonstrator transitions (target: level 2’s prediction for
+the demonstrator’s own macro-action) and adapt level 1 on demonstrator windows only. The data-collection
+control refits the round-1 models on twice as much round-0 practice (400 episodes), so that round 2 and the
+control see as much data.
+Table 21 Attribution and routing on the released H-JEPA. Failed segments of each practice round (200 episodes, about 4,100
+segments per round and checkpoint) split into competence and dynamics failures. Round 0 selects both levels for every
+checkpoint; round 1 selects only the high level, so round 2 refits Φ on all practice and keeps the round-1 low level.
+Round 0
+Round 1
+Checkpoint
+reached
+competence
+dynamics
+reached
+competence
+dynamics
+seed 42
+24.1%
+46.6%
+53.4%
+50.8%
+68.3%
+31.7%
+seed 43
+64.2%
+20.3%
+79.7%
+86.0%
+53.7%
+46.3%
+seed 44
+66.3%
+19.6%
+80.4%
+88.8%
+50.2%
+49.8%
+updated
+high and low level
+high level only
+40
+
+
+The gap and what Φ learns.
+Table 22 measures, on the official planner’s held-out evaluation segments, how
+far three assumptions about the landing are from the actual landing. The official planner assumes that
+the agent reaches its subgoal; its error is 3.1–3.7× the high level’s error on 10,000 held-out demonstrator
+transitions (2.10–2.18). Φ trained on the agent’s round-0 practice (other tasks) removes 41–47% of this error
+on two-room tasks and 66–72% on three-room tasks; Φ trained on 100k demonstrator transitions removes
+12–20% and 29–30%. On the same two-room segments, level 1’s 10-step error on the agent’s executed actions
+is 4.2× its error on held-out demonstrator actions (7.4 vs. 1.7, mean over checkpoints, level-1 latent; Table 1);
+adapting level 1 on demonstrator data leaves 6.4, adapting it on agent data 3.6. In the level-2 latent, adapting
+the low level on agent data halves the model error on these segments (median 3.0–3.3 to 1.5–1.6), and round 2
+raises the share of segments that reach their subgoal from 41%, 68% and 74% to 59%, 84% and 87%.
+Table 22 Landing error on the official planner’s own segments (mean squared level-2 error; 1,660–2,150 segments per
+cell). Demonstrator column: the high level’s error on 10,000 held-out demonstrator transitions (its prediction for the
+demonstrator’s own macro-action against the latent reached).
+Tasks
+Checkpoint
+demonstrator
+subgoal (official)
+Φ, demonstrator data
+Φ, agent practice
+no motion
+2 rooms
+seed 42
+2.13
+6.92
+5.58
+3.68
+42.4
+seed 43
+2.18
+7.00
+5.73
+3.86
+45.7
+seed 44
+2.10
+6.53
+5.73
+3.85
+44.9
+3 rooms
+seed 42
+2.13
+7.85
+5.61
+2.23
+18.6
+seed 43
+2.18
+7.66
+5.41
+2.15
+29.2
+seed 44
+2.10
+7.35
+5.16
+2.50
+28.9
+Success.
+Table 23 gives every checkpoint. Round 2 improves on the official planner for every checkpoint
+on two-room tasks (+3, +10, +5 points) and three-room tasks (+39, +17, +5), and on both it beats the
+data-collection control (+4.7 [0.7, 8.7], p = 0.038; +15.0 [9.0, 21.0], p < 10−4) and on three-room tasks it also
+beats round 1 (+11.3 [5.7, 17.0], p < 0.001). On three-room tasks, Φ alone helps only the seed-42 checkpoint,
+whose round-0 failures were 47% competence failures; for the other two (20%), most failures were the low
+level’s, and the high-level gain appears only after the low level has been adapted and the round-1 practice
+re-attributed (Table 21). With a budget of 120 steps (one level-2 planning horizon), every update from agent
+practice helps on every checkpoint (Φ +10.3, low level +8.7, both +11.0; all p < 0.003), while Φ trained
+on demonstrator data lowers success by 7.0 points (p = 0.035); round 2 reaches 83.7% (+14.0 [8.0, 20.0],
+p < 10−4), but here it does not significantly beat the data-collection control (+3.7, p = 0.14). On two-room
+tasks with 90 expert steps, Φ adds +6.0 [1.7, 10.3] points (p = 0.012). Planning with level 1 alone solves
+35.0% of the official tasks (12.0% with a budget of 120), so the hierarchy itself matters here as well.
+41
+
+
+Table 23 Success (%) per checkpoint on the released H-JEPA (100 tasks per set; budget after the comma). ∆: paired
+difference to the official planner, averaged over checkpoints per task, bootstrap 95% CI and sign-flip permutation test
+over tasks. †90 expert steps.
+Tasks
+Planner
+seed 42
+seed 43
+seed 44
+mean
+∆vs. official [95% CI]
+2 rooms, 210
+Flat planner (level 1 only)
+33
+47
+25
+35.0
+−47.0 [−55.0, −38.7], p<10−4
+Official H-JEPA
+86
+76
+84
+82.0
++ Φ on demonstrator data
+89
+77
+85
+83.7
++1.7 [−2.0, +5.7], p=0.500
++ level 1 on demonstrator data
+83
+76
+87
+82.0
+−0.0 [−2.3, +2.3], p=1.000
++ Φ (agent practice)
+87
+83
+89
+86.3
++4.3 [+0.7, +8.0], p=0.028
++ level 1 (agent practice)
+87
+79
+88
+84.7
++2.7 [−0.3, +5.7], p=0.136
+LAPA, round 1 (both levels)
+88
+78
+88
+84.7
++2.7 [−1.0, +6.3], p=0.203
+control: 2× round-0 data
+80
+81
+89
+83.3
++1.3 [−3.0, +5.7], p=0.648
+LAPA, round 2
+89
+86
+89
+88.0
++6.0 [+2.0, +10.0], p=0.008
+2 rooms, 120
+Flat planner (level 1 only)
+15
+11
+10
+12.0
+−57.7 [−64.0, −51.3], p<10−4
+Official H-JEPA
+68
+69
+72
+69.7
++ Φ on demonstrator data
+66
+57
+65
+62.7
+−7.0 [−13.0, −1.0], p=0.034
++ Φ (agent practice)
+84
+76
+80
+80.0
++10.3 [+4.3, +16.3], p=0.002
++ level 1 (agent practice)
+82
+73
+80
+78.3
++8.7 [+4.0, +13.7], p=0.001
+LAPA, round 1 (both levels)
+81
+75
+86
+80.7
++11.0 [+4.7, +17.3], p=0.002
+control: 2× round-0 data
+80
+76
+84
+80.0
++10.3 [+4.7, +16.3], p=0.001
+LAPA, round 2
+84
+82
+85
+83.7
++14.0 [+8.0, +20.0], p<10−4
+3 rooms, 240
+Flat planner (level 1 only)
+0
+0
+0
+0.0
+−24.0 [−29.7, −18.7], p<10−4
+Official H-JEPA
+23
+20
+29
+24.0
++ Φ on demonstrator data
+16
+17
+26
+19.7
+−4.3 [−10.0, +1.0], p=0.161
++ Φ (agent practice)
+56
+20
+29
+35.0
++11.0 [+5.7, +16.0], p<0.001
++ level 1 (agent practice)
+21
+17
+28
+22.0
+−2.0 [−6.0, +2.0], p=0.426
+LAPA, round 1 (both levels)
+51
+21
+27
+33.0
++9.0 [+3.3, +14.3], p=0.003
+control: 2× round-0 data
+37
+19
+32
+29.3
++5.3 [−1.0, +11.7], p=0.117
+LAPA, round 2
+62
+37
+34
+44.3
++20.3 [+14.0, +27.0], p<10−4
+2 rooms†, 250
+Official H-JEPA
+70
+51
+77
+66.0
++ Φ (agent practice)
+77
+55
+84
+72.0
++6.0 [+1.7, +10.3], p=0.012
+Push-T.
+We repeated the study with the three released two-level H-JEPA checkpoints for Push-T (seeds
+42, 43 and 44), again with the released planners and evaluation configuration unchanged (budget 90 steps;
+a segment is one level-2 step of 10 environment steps). Our runner reproduces the released result (44% of
+the 50 official tasks with the seed-42 checkpoint; released: 45.3% over the three seeds). Evaluation uses 100
+new tasks from the released generator with another seed, without the 11 that coincide with official tasks; a
+practice round has 400 episodes (about 2,750 segments per checkpoint), and τ follows the same rule as on
+FourRoom. Table 24 gives the round-0 attribution and the success of every update. Competence failures are
+rare for two checkpoints (3.4% and 3.1% of the failed segments), so LAPA updates only their low level; for the
+third (14.2%) it updates both levels. The predictions hold checkpoint by checkpoint: Φ alone costs 9 points
+on each low-level-only checkpoint, whereas low-level adaptation gains 2 and 13 points there, and both levels
+together are the best update for the third checkpoint (+14).
+Table 24 Released H-JEPA on Push-T (100 new tasks, budget 90). Competence: share of competence failures among the
+failed segments of round-0 practice; routed: the levels that LAPA updates (H: Φ, L: low level), i.e. the Round-1 planner.
+Flat: the released flat LeWM; demo: the same update from 100k demonstrator transitions. ∆: paired difference to the
+official planner, averaged over checkpoints per task, bootstrap 95% CI and sign-flip permutation test over tasks.
+Checkpoint
+competence
+routed
+Flat
+Offline
+Φ, demo
+Φ, agent
+Low level, demo
+Low level, agent
+Both levels
+Round 1
+Round 2
+seed 42
+3.4%
+L
+40
+49
+48
+40
+47
+51
+43
+51
+42
+seed 43
+14.2%
+H+L
+43
+41
+43
+42
+45
+52
+55
+55
+48
+seed 44
+3.1%
+L
+38
+42
+37
+33
+41
+55
+41
+55
+49
+mean
+40.3
+44.0
+42.7
+38.3
+44.3
+52.7
+46.3
+53.7
+46.3
+∆
+−3.7 [−11.7, +4.3]
+–
+−1.3 [−8.3, +5.7]
+−5.7 [−12.7, +1.3]
++0.3 [−6.0, +6.7]
++8.7 [+2.0, +15.3]
++2.3 [−4.3, +9.0]
++9.7 [+2.7, +16.7]
++2.3 [−5.0, +10.0]
+p = 0.420
+p = 0.781
+p = 0.139
+p = 1.000
+p = 0.018
+p = 0.568
+p = 0.011
+p = 0.607
+AntMaze.
+The same protocol on Visual AntMaze (an ant robot in the medium maze, observed through
+images) uses the three released two-level H-JEPA checkpoints (seeds 42, 43 and 44) with the released planners
+and evaluation configuration (budget 350 steps). Evaluation uses 100 new tasks from the released expert-grid
+42
+
+
+generator with another seed (start and goal three cells apart); the offline planner solves 35.3% of them (released:
+39.3% of the 50 official tasks). A practice round has 200 episodes, and τ follows the same rule. Competence
+failures are 0.6%, 0.3% and 1.3% of the failed round-0 segments, so LAPA updates only the low level of every
+checkpoint, predicting that this helps and Φ does not. Both predictions hold (Table 25): the low-level update
+raises success to 43.0% (+7.7 [2.0, 13.3], p = 0.012), whereas Φ lowers it by 6.0 points (p = 0.056) and both
+levels together by 7.7 (p = 0.014). Φ trained on demonstrator data leaves success unchanged (36.7%, +1.3,
+n.s.), so here Φ from practice is even worse than Φ from demonstrations (−7.3, p = 0.025); with competence
+failures this rare, attribution does not select Φ. Adapting the low level on demonstrator windows instead
+gives 31.3% (−4.0, n.s.), so the low-level gain comes from the agent’s data (+11.7 over demonstrator data,
+p < 0.001); the flat LeWM solves 25.0%. Round-1 practice again shows few competence failures (0.5–2.7%),
+so round 2 refits only the low level, on all practice so far; it reaches 41.7% (+6.3 [1.0, 11.7], p = 0.026), no
+further gain over round 1.
+Table 25 Released H-JEPA on AntMaze (100 new tasks, budget 350). Columns as in Table 24; for every checkpoint,
+round 1 is the low-level update.
+Checkpoint
+competence
+routed
+Flat
+Offline
+Φ, demo
+Φ, agent
+Low level, demo
+Low level, agent
+Both levels
+Round 1
+Round 2
+seed 42
+0.6%
+L
+25
+35
+39
+31
+31
+41
+26
+41
+42
+seed 43
+0.3%
+L
+21
+35
+41
+34
+36
+52
+31
+52
+47
+seed 44
+1.3%
+L
+29
+36
+30
+23
+27
+36
+26
+36
+36
+mean
+25.0
+35.3
+36.7
+29.3
+31.3
+43.0
+27.7
+43.0
+41.7
+∆
+−10.3 [−17.7, −3.0]
+–
++1.3 [−3.7, +6.3]
+−6.0 [−12.0, −0.3]
+−4.0 [−9.7, +1.7]
++7.7 [+2.0, +13.3]
+−7.7 [−13.7, −2.0]
++7.7 [+2.0, +13.3]
++6.3 [+1.0, +11.7]
+p = 0.009
+p = 0.704
+p = 0.056
+p = 0.203
+p = 0.013
+p = 0.014
+p = 0.012
+p = 0.026
+Cube.
+With the released two-level H-JEPA checkpoints on Cube (100 new tasks from the released generator,
+budget 30 steps, 600 practice episodes per round), the offline planner solves 38.0% (released: 47.3% of the 50
+official tasks). Round-0 and round-1 practice have no competence failures, so both rounds update only the
+low level (Table 26): round 1 gains 3.0 points (n.s.), and round 2, refit on all practice so far, 9.0 ([2.3, 15.3],
+p = 0.011). The same updates from demonstrator data change little (Φ 35.7%, low level 38.3%; n.s.), and the
+flat LeWM solves 32.3%.
+Table 26 Released H-JEPA on Cube (100 new tasks, budget 30). Columns as in Table 24; for every checkpoint, both
+rounds update only the low level.
+Checkpoint
+competence
+routed
+Flat
+Offline
+Φ, demo
+Φ, agent
+Low level, demo
+Low level, agent
+Both levels
+Round 1
+Round 2
+seed 42
+0.0%
+L
+28
+39
+35
+43
+47
+51
+38
+51
+47
+seed 43
+0.0%
+L
+32
+41
+34
+37
+40
+35
+32
+35
+45
+seed 44
+0.0%
+L
+37
+34
+38
+35
+28
+37
+39
+37
+49
+mean
+32.3
+38.0
+35.7
+38.3
+38.3
+41.0
+36.3
+41.0
+47.0
+∆
+−5.7 [−12.7, +1.3]
+–
+−2.3 [−8.7, +4.0]
++0.3 [−7.3, +8.0]
++0.3 [−5.7, +6.3]
++3.0 [−3.3, +9.3]
+−1.7 [−9.7, +6.0]
++3.0 [−3.3, +9.3]
++9.0 [+2.3, +15.3]
+p = 0.142
+p = 0.536
+p = 1.000
+p = 1.000
+p = 0.415
+p = 0.743
+p = 0.412
+p = 0.011
+HWM, two levels.
+The released two-level HWM checkpoints (seeds 42, 43 and 44; identity encoders above
+level 1, i.e. one latent space for both levels, trained end-to-end in the same code base and planned with the
+released gradient-based planners) ran the same protocol on FourRoom, with the task files of the H-JEPA
+study, and on Cube (100 new tasks from the released generator, budget 30 steps, 600 practice episodes per
+round; the offline planner solves 46.3%, released: 46.7% of the 50 official tasks). On Cube, round-0 practice
+has no competence failures for any checkpoint, so only the low level is updated (Table 27): success rises by 9.7
+points ([2.7, 16.7], p = 0.010), whereas Φ costs 10.0 points (p = 0.007). The same updates from demonstrator
+data gain nothing (low level 45.7%, Φ 48.0%), so the low-level gain comes from the agent’s data (+10.3,
+p = 0.011), while Φ from practice is worse than Φ from demonstrations (−11.7, p = 0.003). Round 2 (again
+only the low level) reaches 54.0% (+7.7, n.s.), and the flat LeWM solves 32.3%. On FourRoom with one
+planning horizon (budget 120), round 1 raises success from 57.7% to 70.3% (+12.7 [7.7, 17.7], p < 0.001) and
+round 2 reaches 77.0% (+19.3, p < 0.001), +7.3 points above refitting on as much round-0 data (p = 0.012);
+Φ from practice beats Φ from demonstrations by 21.0 points (p < 0.001). On the three-room FourRoom tasks
+(Table 28), the competence shares are 4.8%, 8.2% and 2.2%, so round 1 updates both levels only for the
+second checkpoint and gains 4.0 points (n.s.); updating both levels for every checkpoint would have gained 8.0
+(p = 0.006), and the first checkpoint’s share (4.8%) is below ρH = 5%. Round-1 practice shifts the failures to
+the high level (competence shares 35.5–56.8%), so round 2 adds Φ for every checkpoint and reaches 20.0%
+(+8.7 [4.0, 13.3], p < 0.001).
+43
+
+
+Table 27 Released HWM on Cube (100 new tasks, budget 30). Columns as in Table 24; for every checkpoint, round 1 is
+the low-level update.
+Checkpoint
+competence
+routed
+Flat
+Offline
+Φ, demo
+Φ, agent
+Low level, demo
+Low level, agent
+Both levels
+Round 1
+Round 2
+seed 42
+0.0%
+L
+28
+45
+48
+30
+47
+60
+49
+60
+67
+seed 43
+0.0%
+L
+32
+47
+50
+41
+48
+52
+37
+52
+51
+seed 44
+0.0%
+L
+37
+47
+46
+38
+42
+56
+50
+56
+44
+mean
+32.3
+46.3
+48.0
+36.3
+45.7
+56.0
+45.3
+56.0
+54.0
+∆
+−14.0 [−22.0, −6.3]
+–
++1.7 [−4.7, +8.0]
+−10.0 [−17.0, −3.0]
+−0.7 [−7.0, +5.3]
++9.7 [+2.7, +16.7]
+−1.0 [−8.3, +6.3]
++9.7 [+2.7, +16.7]
++7.7 [+0.0, +15.3]
+p = 0.001
+p = 0.690
+p = 0.007
+p = 0.917
+p = 0.010
+p = 0.860
+p = 0.010
+p = 0.068
+Table 28 Released HWM on the three-room FourRoom tasks (100 tasks, budget 240). Columns as in Table 24.
+Checkpoint
+competence
+routed
+Offline
+Φ, demo
+Φ, agent
+Low level, agent
+Both levels
+Round 1
+Round 2
+seed 42
+4.8%
+L
+10
+12
+12
+9
+15
+9
+12
+seed 43
+8.2%
+H+L
+15
+16
+26
+20
+31
+31
+28
+seed 44
+2.2%
+L
+9
+16
+13
+6
+12
+6
+20
+mean
+11.3
+14.7
+17.0
+11.7
+19.3
+15.3
+20.0
+∆
+–
++3.3 [−0.7, +7.3]
++5.7 [+1.0, +10.7]
++0.3 [−3.0, +3.7]
++8.0 [+2.7, +13.3]
++4.0 [+0.0, +7.7]
++8.7 [+4.0, +13.3]
+p = 0.133
+p = 0.036
+p = 1.000
+p = 0.006
+p = 0.065
+p < 0.001
+Three levels.
+We also used the released three-level checkpoints for FourRoom (seeds 42, 43 and 44) of
+H-JEPA and of HWM, and those of H-JEPA for AntMaze, which in the same code base has identity encoders
+above level 1 (one latent space for all levels) and is also trained end-to-end. Their released planners plan
+top-down on all three levels and replan every 10 environment steps; one level-3 step covers two level-2 steps (20
+environment steps). On the official tasks they already solve 96.0% and 99.3% (released results), so we evaluate
+them with one planning horizon (budget 120) and on the three-room tasks (budget 240), with the task files of
+the two-level study. Both interfaces are recorded: a top-level segment pairs the planner calls 20 steps apart,
+its subgoal is level 3’s first predicted latent, and its planned landing is the level-2 plan projected to level
+3. Φ at the top level maps the level-3 latent and subgoal to the level-3 latent reached 20 steps later (same
+architecture and training as Φ), and τ follows the rule above at each interface (16.3–21.8 at the top, 7.6–9.2 at
+the middle). Round 0 has 200 practice episodes per checkpoint. The recursive rule (Sec. 4) first classifies the
+failed top-level segments: competence failures above ρH would select Φ at the top level, and dynamics failures
+above ρL pass the practice to the two-level hierarchy below, which the level-2/level-1 interface attributes as
+in the two-level rule. Table 29 gives every checkpoint. In round 0, top-level competence failures are 0–1.8%
+of the failed segments, so round 1 leaves the top level; the middle interface selects the low level for every
+checkpoint and also Φ for three of them. As in the two-level study, round 1 shifts the failures upward: the
+middle interface’s competence share rises to 6.6–40.8%, so round 2 also refits the middle level’s Φ for every
+checkpoint, and for one HWM checkpoint the top-level share reaches 7.2%, so round 2 adds Φ at its top level.
+Round 2 reaches 92.7% and 88.7% (H-JEPA) and 91.7% (HWM), but refitting the round-1 levels on as much
+round-0 data does as well (90.7%, 86.7% and 92.0%; round 2 minus control +2.0, +2.0 and −0.3, n.s.), so at
+three levels re-collection adds nothing measurable. The third level changes what the offline planner can do: on
+three-room tasks the offline three-level H-JEPA solves 75.7% (two levels: 24.0%), whereas with one planning
+horizon it solves fewer tasks than with two levels (51.3% vs. 69.7%) until the routed update raises it to 87.0%,
+above every two-level planner we evaluated. Adapting only the low level gives 89.7%, 86.0% and 93.3% on the
+three task sets of Table 29, not significantly different from round 1 (+2.7, +1.3 and +1.3 points; p ≥0.26);
+for the checkpoints routed to the low level only, the two are the same configuration run twice, and their
+per-checkpoint differences (0–11 points) are the run-to-run variation of the gradient-based planners, which
+are not deterministic on GPU. Φ at the top level, which the rule does not select, stays below the low-level
+update on every set (−15.7, −20.0 and −8.3 points; p < 0.001). On AntMaze (100 tasks, budget 350, 200
+practice episodes per round), top-level competence failures are 0.8–1.6% and middle-level ones 0.6–0.7% of
+the failed segments, so round 1 updates only the low level: success rises from 67.3% to 79.3% (+12.0 [6.0,
+18.0], p < 0.001) and round 2 reaches 81.0% (+13.7, p < 0.001), whereas Φ at the top level costs 26.3 points
+(p < 0.001).
+44
+
+
+Table 29 Released three-level checkpoints on FourRoom and AntMaze (100 tasks per set). comp.: share of competence
+failures among the failed segments of round-0 practice at the top (level 3/2) and middle (level 2/1) interface; routed:
+the levels the recursive rule updates (M: Φ at the middle level, L: low level), i.e. the Round-1 planner. ∆: paired
+difference to the official planner, averaged over checkpoints per task, bootstrap 95% CI and sign-flip permutation test
+over tasks.
+Checkpoint
+comp. (top)
+comp. (middle)
+routed
+Offline
+Φ, top
+Φ, middle
+Low level
+Round 1
+Round 2
+H-JEPA, FourRoom, 2 rooms, budget 120
+seed 42
+1.4%
+0.6%
+L
+49
+72
+76
+91
+80
+95
+seed 43
+0.3%
+4.7%
+L
+47
+82
+75
+90
+90
+92
+seed 44
+1.8%
+5.3%
+M+L
+58
+68
+68
+88
+91
+91
+mean
+51.3
+74.0
+73.0
+89.7
+87.0
+92.7
+∆
++22.7 [+14.7, +30.3]
++21.7 [+15.0, +28.3]
++38.3 [+32.0, +45.0]
++35.7 [+29.0, +42.3]
++41.3 [+35.0, +47.7]
+p < 0.001
+p < 0.001
+p < 0.001
+p < 0.001
+p < 0.001
+H-JEPA, FourRoom, 3 rooms, budget 240
+seed 42
+1.4%
+0.6%
+L
+80
+66
+85
+86
+86
+85
+seed 43
+0.3%
+4.7%
+L
+73
+73
+88
+85
+86
+93
+seed 44
+1.8%
+5.3%
+M+L
+74
+59
+82
+87
+82
+88
+mean
+75.7
+66.0
+85.0
+86.0
+84.7
+88.7
+∆
+−9.7 [−16.0, −3.3]
++9.3 [+3.7, +15.0]
++10.3 [+6.0, +15.0]
++9.0 [+4.3, +14.0]
++13.0 [+8.0, +18.3]
+p = 0.005
+p = 0.002
+p < 0.001
+p < 0.001
+p < 0.001
+H-JEPA, AntMaze, budget 350
+seed 42
+0.8%
+0.8%
+L
+67
+37
+80
+74
+81
+82
+seed 43
+1.0%
+0.6%
+L
+69
+42
+75
+67
+76
+85
+seed 44
+1.6%
+0.7%
+L
+66
+44
+69
+83
+81
+76
+mean
+67.3
+41.0
+74.7
+74.7
+79.3
+81.0
+∆
+−26.3 [−35.3, −17.3]
++7.3 [+0.0, +14.3]
++7.3 [+0.7, +14.0]
++12.0 [+6.0, +18.0]
++13.7 [+7.7, +19.7]
+p < 0.001
+p = 0.061
+p = 0.043
+p < 0.001
+p < 0.001
+HWM, FourRoom, 2 rooms, budget 120
+seed 42
+1.8%
+5.4%
+M+L
+65
+84
+81
+92
+92
+89
+seed 43
+0.0%
+11.7%
+M+L
+68
+86
+82
+94
+93
+90
+seed 44
+0.0%
+4.8%
+L
+74
+85
+86
+94
+91
+96
+mean
+69.0
+85.0
+83.0
+93.3
+92.0
+91.7
+∆
++16.0 [+9.7, +22.7]
++14.0 [+8.0, +20.0]
++24.3 [+19.0, +30.0]
++23.0 [+17.3, +29.0]
++22.7 [+17.7, +28.0]
+p < 0.001
+p < 0.001
+p < 0.001
+p < 0.001
+p < 0.001
+Compute.
+The study ran on five RTX 3090 GPUs: about 130 GPU-process hours for the evaluations and
+the round-1 practice with a batched runner (25 tasks per run), plus about 240 for the round-0 practice and
+the first evaluations with a per-task runner. Fitting Φ takes 2.5 minutes on one GPU.
+K
+An Independent Rebuild: Replication, Predicted Landings and Routing
+We rebuilt the pipeline of the LeWM family on another server. The data and world models of Scene and
+PointMaze were regenerated with the recipe of App. A; the development domains use the released world
+models and data. In all five domains we retrained the high level (seeds 0–2), collected all practice anew and
+reran two rounds of LAPA, with every setting and threshold unchanged. All numbers below come from the
+rebuild and are kept apart from those of the body. Success is pooled over the goal offsets (250 held-out tasks
+each); differences are paired over tasks, averaged over seeds per task, with bootstrap 95% CIs and sign-flip
+permutation tests over tasks. The intervals thus reflect variation over tasks.
+K.1
+LAPA’s gains replicate in all five domains
+Two rounds of LAPA raise success in every domain, by 14.9 points on average ([13.9, 15.9], domains weighted
+equally), and the gains at the longest goal offset match those of Table 2 (Table 30): Push-T doubles again
+(25%→50%) and PointMaze rises from 9% to 59%.
+Table 30 Rebuild: two rounds of LAPA (success in %, three seeds). Left: longest goal offset, offline hierarchy →round 2,
+in the body (Table 2) and in the rebuild. Right: rebuild, pooled over goal offsets.
+longest G
+rebuild, all G
+body
+rebuild
+Offline
+LAPA
+Difference
+PointMaze
+9.2 →61.2
+8.8 →58.9
+14.5
+54.6
++40.2 [37.7, 42.6], p < 0.001
+Push-T
+24.1 →50.0
+24.7 →50.4
+53.5
+65.9
++12.4 [10.2, 14.7], p < 0.001
+TwoRoom
+73.2 →89.2
+74.5 →89.7
+78.6
+86.8
++8.2 [6.1, 10.3], p < 0.001
+Scene
+27.7 →35.1
+30.7 →38.3
+31.5
+37.7
++6.2 [4.0, 8.4], p < 0.001
+Cube
+18.9 →25.5
+17.3 →26.0
+33.8
+41.3
++7.5 [5.3, 9.6], p < 0.001
+45
+
+
+K.2
+Attribution and the gain of Φ replicate
+Attribution makes the same round-0 decision as in the body for every domain and seed, and it selects Φ on
+exactly the three domains where Φ alone raises success (Table 31): PointMaze (+24.9), Push-T (+3.7) and
+TwoRoom (+2.2). On Scene and Cube, where about 1% of the failures are competence failures, Φ alone leaves
+success unchanged.
+Table 31 Rebuild: Φ helps where attribution selects it (success in %, pooled over goal offsets, three seeds). Competence:
+share of competence failures among the failed round-0 segments, range over seeds. Selected: whether the rule updates
+Φ (ρH = 5%).
+Competence
+Selected
+Offline
+Φ
+Difference
+PointMaze
+80.2–84.7%
+yes
+14.5
+39.4
++24.9 [22.7, 27.1], p < 0.001
+Push-T
+36.8–40.0%
+yes
+53.5
+57.1
++3.7 [1.9, 5.4], p < 0.001
+TwoRoom
+9.5–13.3%
+yes
+78.6
+80.8
++2.2 [0.3, 4.0], p = 0.027
+Scene
+0.8–1.0%
+no
+31.5
+31.5
+−0.1 [−2.0, 1.9], p = 0.98
+Cube
+0.8–1.0%
+no
+33.8
+33.2
+−0.6 [−1.7, 0.5], p = 0.33
+K.3
+What the low level’s own predictions already reveal
+Practice provides two things: the states and commands that the agent’s planner actually visits and issues,
+and the real landings. To separate them, we train Φpred exactly like Φ, on the same practice segments and
+with the same ensemble, steps, hindsight pairs and planning budgets, but regress the low level’s predicted
+landing ˆzterm instead of zreal. Both are scored against real landings on held-out practice segments.
+On PointMaze and Push-T, practice states and commands already carry most of the gain, and real landings make
+the landing model more accurate in all five domains (Table 32). The share of the error reduction that predicted
+landings recover follows the competence share: 89% on PointMaze, 73% on Push-T, 48% on TwoRoom, and
+11% and 5% on Cube and Scene, where the low level’s model error dominates. This is the split between p and
+e that attribution reads out: what the low level itself predicts recovers most of the error where competence
+failures are common, and execution is needed for the rest. The analysis is exploratory, and since attribution
+and Φpred both use ˆzterm, it checks the mechanism rather than providing independent evidence for it. In
+success, both models raise PointMaze by more than 23 points over the offline hierarchy; real landings add 3.5
+points on TwoRoom (p = 0.001), and on the other four domains the two do not differ significantly.
+Table 32 Real against predicted landings as labels. Landing error: mean squared error against real landings on held-out
+practice segments (fH: the HWM assumption). Recovered: share of the error reduction of Φ that Φpred achieves.
+Success in %, pooled over goal offsets.
+landing error
+success
+fH
+Φpred
+Φ
+recovered
+Φpred
+Φ
+Φ −Φpred
+PointMaze
+292.2
+126.8
+105.5
+89%
+37.7
+39.4
++1.7 [−0.2, 3.6], p = 0.091
+Push-T
+80.2
+62.1
+55.5
+73%
+56.6
+57.1
++0.5 [−1.2, 2.3], p = 0.57
+TwoRoom
+152.1
+132.9
+111.8
+48%
+77.3
+80.8
++3.5 [1.5, 5.6], p = 0.001
+Cube
+248.3
+232.5
+108.2
+11%
+34.0
+33.2
+−0.8 [−1.9, 0.3], p = 0.19
+Scene
+89.7
+87.4
+47.1
+5%
+31.9
+31.5
+−0.4 [−2.3, 1.5], p = 0.71
+K.4
+What routing practice to the high level adds
+Adapting the low-level dynamics model on the agent’s own data is the standard way to use practice. To
+measure what routing adds to it, we run LAPA and low-level adaptation alone on the same two-round practice
+budget, with the same practice seeds and evaluation tasks; where they make the same decisions they share
+the same runs.
+LAPA gains 9.8 points over adapting only the low level, averaged over the five domains ([9.0, 10.5], p < 0.001),
+and by the largest margin where competence failures dominate: +40.0 on PointMaze, +5.7 on Push-T and
++3.1 on TwoRoom (Table 33). On Scene and Cube, where about 1% of the failures are competence failures,
+46
+
+
+LAPA selects the low level and the two coincide. Routing by dominance (p > e) rather than by the planner’s
+verdict (p > τ) changes one decision, round 1 on Cube, and gains 3.8 points there ([2.4, 5.2], p < 0.001), in
+line with App. D.7.
+Table 33 Routing against low-level adaptation alone, two rounds (rebuild; success in %, pooled over goal offsets, three
+seeds). Difference: LAPA minus low level only, paired over tasks.
+Offline
+Low level only
+LAPA
+Difference
+PointMaze
+14.5
+14.7
+54.6
++40.0 [37.6, 42.3], p < 0.001
+Push-T
+53.5
+60.2
+65.9
++5.7 [3.7, 7.8], p < 0.001
+TwoRoom
+78.6
+83.7
+86.8
++3.1 [1.2, 4.9], p = 0.001
+Scene
+31.5
+37.7
+37.7
+same update
+Cube
+33.8
+41.3
+41.3
+same update
+L
+Compute
+All experiments except the H-JEPA study (App. J; five RTX 3090 GPUs) and the rebuild of App. K (eight
+NVIDIA H100 GPUs) ran on one server with eight NVIDIA A100 80GB GPUs shared through CUDA MPS
+(typically 6–12 planner processes per GPU) and 128 CPU cores. Training the high level takes 3–10 minutes
+per seed, Φ about 2 minutes, low-level adaptation about 5 minutes, and a LeWM world model for a held-out
+domain 2–4 hours on one GPU. Practice and evaluation dominate. The jobs logged by our scheduler (practice,
+training of the high level, Φ and the low-level adaptations, evaluation and post-hoc analyses; not the LeWM
+training runs above or early exploratory runs) took about 4,050 GPU-process hours, i.e. wall-clock hours of
+processes sharing a GPU: about 2,580 for the three development domains, 660 for Scene, 670 for PointMaze
+(including 4 for the first rendering, App. A) and 150 for LIBERO-Goal.
+Planning cost of Φ.
+Φ is evaluated inside the high-level CEM for every sample and macro-step (1000 samples
+× 6 macro-steps × 20 iterations per replanning step). Under our shared-GPU conditions, one replanning
+step (high-level CEM, low-level CEM and 25 environment steps) of the HWM-style hierarchy takes 5.2 s on
+Push-T, and planning through the five-member Φ ensemble 7.3 s, i.e. about 40% more; a single-member Φ
+(App. H.3) or fewer high-level samples would remove most of this overhead. Wall-clock numbers are indicative
+only, because the GPUs were shared by many processes.
+47

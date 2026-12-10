@@ -1,0 +1,1911 @@
+PAIRS: Causal Adaptation of World Model Agents
+through Test-time Paired Action Attribution
+Hanrui Xu1,3
+Zongji Yu2,3
+Bo Peng2,3
+Yingjun Shang2,3
+Run Liu2,3
+Chen Gong2
+Chaochao Lu3†
+1Fudan University
+2Shanghai Jiao Tong University
+3Shanghai Artificial Intelligence Laboratory
+Abstract
+Reliable action execution is increasingly important for task-
+oriented agents. Therefore, action-conditioned world mod-
+els (AWMs) have been proposed to predict action outcomes
+for planning. Unfortunately, the environment dynamics in
+practical applications are usually changed, which makes
+it difficult for the agent to achieve adaptation during the
+employment time. Existing methods address this issue by
+continually recalibrating transition predictions from the ob-
+servation under historical actions.
+However, indiscrim-
+inately applying an executed action would not attribute
+the accurate effect of environmental dynamics on the cur-
+rent state. To address this problem, we propose PAIRS,
+a test-time adaptation framework that applies executed
+counterfactual supervision to adapt action selection under
+changed dynamics. Specifically, we apply the potential out-
+comes framework to compare alternative action sequences
+by executing them from the same restored decision context.
+Subsequently, we convert their measured outcome differ-
+ences into preferences and then train a lightweight policy
+adapter while keeping the pretrained world model and base
+controller fixed.
+Overall, PAIRS learns reusable action
+corrections from paired task outcomes, avoiding repeated
+alternative executions at subsequent decisions.
+Across
+eight tasks, PAIRS achieves state-of-the-art average suc-
+cess among the compared AWM adaptation methods un-
+der changed dynamics, improving over frozen control by
+13.2 percentage points (31.0% relative) while largely pre-
+serving nominal-task performance.
+Code is available at
+https://github.com/Pegasus1012/PAIRS
+1. Introduction
+Reliable action execution is increasingly important for task-
+oriented agents.
+Therefore, World models (WMs) have
+been proposed to provide the agent with prior prediction
+†Corresponding author.
+of imagination space for action outcomes[6, 7].
+Recent
+action-conditioned world models (AWMs) further incorpo-
+rate the current action into the imagination space to better
+predict the next state of the environment affected by the ac-
+tion [12, 15]. In particular, however, the environment dy-
+namics in practical applications are not always static. For
+example, a rotated action mapping changes the direction
+of a push, while actuation delay changes when a command
+takes effect. This raises an urgent problem: once the envi-
+ronment itself undergoes changes, how can the agents adapt
+to the changing environment dynamics?
+During deployment time, the environment dynamics
+would inevitably interfere with AMWs to predict the next
+state caused by the executed action. Specifically, they might
+introduce heterogeneous environment variables [12], break
+the deterministic mapping from actions to predictions [15],
+and cause the next action to also be disturbed by changes
+in the environment itself [20]. To achieve persistent adapta-
+tion to this effect during completing tasks, existing methods
+propose to continually recalibrate the model at test time to
+transitions encountered in the environment dynamics. For
+example, AdaJEPA [25] uses each observed transition as a
+self-supervised signal for prediction. JEPA-TTT [28] fur-
+ther maintains a persistent update buffer for the predictor,
+while applying a pretrained reward head for task-oriented
+evaluation. However, the same action can lead to different
+task outcomes under different environment dynamics and
+decision state [12, 15]. Indiscriminately applying an exe-
+cuted action would not attribute the accurate effect of en-
+vironmental dynamics on the current state. Conversely, the
+task-oriented action outcomes induced by different environ-
+ment dynamics under the same decision state can directly
+characterize the potential dynamics attribution. Therefore,
+we instead consider how the changed dynamics alter the
+task outcomes caused by a series of alternative actions, and
+applies the action outcomes to achieve adaptation.
+Motivated by this view, we consider test-time adaptation
+with potential outcome framework [8, 21], which character-
+izes the causal effects of alternative action outcomes caused
+1
+arXiv:2612.06903v1  [cs.AI]  4 Dec 2026
+
+
+World Model
+Dynamic
+Environment
+Task    
+Agent       
+Prediction:
+Action:
+State t :
+Dynamics：
+Outcome:
+Pred
+Task-oriented
+Adaptation
+(a) Causal Formulation
+(b) Test-time Adaptation Paradigms
+Agent
+AWM
+Causal Attribution
+Task Outcomes
+Dynamic
+Environment
+(b.1) Existing Works
+(b.2) Ours
+Task       ~
+Adapter
+Buffer ~        
+Execute
+…
+Figure 1. Causal formulation and test-time adaptation paradigms. (a) From state St, the agent selects action At; the AWM predicts
+Pt+1, while dynamics Dt govern the realized state St+1 and task outcome Yt relative to goal Og. PAIRS uses Yt for task-oriented
+adaptation. (b.1) Existing methods adapt the AWM using factual transitions accumulated in a buffer. (b.2) PAIRS executes alternative
+actions {A1
+t, . . . , An
+t } from a shared context and causally attributes their paired outcomes {Y 1
+t , . . . , Y n
+t } to update the policy adapter.
+by the environment dynamics. Specifically, we enable the
+agent to execute multiple action branches on the dynamic
+environment under the same current state, therefore to ob-
+tain the corresponding action outcomes. As for each alter-
+native action branch, it is counterfactual to the action orig-
+inally selected, while restoring the context makes its out-
+come observable. We therefore use paired comparisons of
+these measured outcomes as causal attribution. These com-
+parisons provide evidence of which action is more effective
+in that context under the changed dynamics. This formula-
+tion further connects action interventions to task outcomes
+through the environment, as shown in Fig. 1(a,b.2). Over-
+all, we shift the action of AWM-based agent to adapt to la-
+tent environmental dynamics from the perspective of paired
+counterfactual attribution.
+Building on the potential outcomes framework, we intro-
+duce PAIRS, a test-time adaptation framework for AWM-
+based controllers that uses executed counterfactual super-
+vision. The core idea of executed counterfactual supervi-
+sion is to examine what would happen under alternative ac-
+tions by executing them from the same decision state and
+comparing their measured task outcomes. Specifically, dur-
+ing deployment, PAIRS fix the base controller and the world
+model, while train a lightweight adapter with these alter-
+native action-outcome pairs. The measured outcome dif-
+ferences define preferences between alternative action se-
+quences, guiding the adapter toward sequences that per-
+form better under the changed dynamics.
+We thus train
+the adapter with a pairwise probability-ratio loss combined
+with a task-preservation objective. Once trained, the adapter
+corrects subsequent actions in a single forward pass without
+repeating the alternative executions.
+Experiments across eight control tasks show that PAIRS
+achieves the highest average success among the compared
+AWM adaptation methods, improving final-step success
+from 42.6% to 55.8% (31.0% relative). Controlled com-
+parisons support learning action corrections from matched,
+executed task outcomes rather than prediction updates
+alone.
+The adapter also transfers from LE-WM [12] to
+C-JEPA [15] without retraining, improving success from
+23.3% to 50.7%.
+Our contributions are as follows:
+• We formulate test-time adaptation under changed dynam-
+ics through potential outcomes, comparing alternative ac-
+tions from the same decision context.
+• We propose PAIRS, which trains a lightweight action
+adapter from executed counterfactual supervision while
+keeping the world model and base controller fixed.
+• We demonstrate improved average success across eight
+control tasks, evaluate paired outcome supervision, and
+show transfer across AWM-based planners without re-
+training.
+2. Related Work
+2.1. Action-Conditioned World Models
+Learning how actions change future states or observations is
+central to model-based planning and control. Latent world
+models such as PlaNet and Dreamer condition learned tran-
+sitions on actions and optimize behavior through imag-
+ined rollouts [6, 7]. Action-conditioned visual prediction
+provides a related interface for planning robot motion di-
+rectly from pixels [5], while transformer AWMs study
+how action-conditioned prediction supports long-horizon
+policy optimization [11].
+Recent approaches further im-
+prove this interface through compact visual features, sta-
+2
+
+
+ble joint-embedding prediction, or object-level latent struc-
+ture [12, 15, 29].
+Despite these advances, most meth-
+ods evaluate actions through a transition model learned un-
+der fixed environment dynamics.
+When those dynamics
+change, the same action may induce a different transition
+and invalidate the learned action ranking. We study how
+action selection can be adapted when this action–transition
+relationship changes at test time.
+2.2. Test-time Adaptation under Dynamics Shifts
+Adapting control to changing dynamics is a long-standing
+problem in robotics and reinforcement learning. Common
+strategies infer latent dynamics or context from recent inter-
+action, learn policies that adapt online, or update a learned
+model with target-environment data [10, 14, 19, 27]. For
+latent world models, AdaJEPA updates the predictor from
+the transition observed after an executed action [25], and
+JEPA-TTT accumulates such transitions for persistent test-
+time training [28]. These approaches can improve planning
+by recalibrating predicted transitions, but their supervision
+remains factual: each interaction reveals only the transi-
+tion following the selected action. Consequently, improved
+transition prediction does not by itself identify which un-
+executed action would yield a better task outcome from the
+same decision state. We address this mismatch by executing
+matched alternative corrections in the target environment
+and learning directly from their measured outcomes.
+2.3. Potential Causal Attribution
+The potential-outcomes framework characterizes causal ef-
+fects by associating each unit with the outcomes that would
+arise under alternative treatments [8, 21]. Counterfactual
+representation learning uses this framework to estimate in-
+dividual treatment effects from observational data [9, 22],
+while sequential methods estimate outcomes under alter-
+native treatment sequences
+[3, 13].
+In physical reason-
+ing, CoPhy predicts the result of an unobserved interven-
+tion [2]; in control, CoDA and CAIAC synthesize counter-
+factual transitions using local causal structure or estimated
+action influence [1, 18]. Such counterfactuals are typically
+inferred from observational data or generated by a learned
+structural model, so their reliability depends on identifica-
+tion assumptions or model accuracy. We instead restore a
+common decision state and execute alternative corrections
+under the changed target dynamics, obtaining matched task
+outcomes as direct supervision for action adaptation.
+3. Problem Formulation
+3.1. Background
+We consider the agentic task execution whose action se-
+lection is supported by an action-conditioned world model
+(AWM) [6, 7, 12, 15, 29]. Formally, we study finite-horizon
+control and execution with a single environment change in
+transition dynamics. In other words, only the test-time tran-
+sition dynamics differ from offline training.
+Specifically, at decision time t, the AWM applies the cur-
+rent state St = Eη(Ot) encoded from the environment ob-
+servation Ot and a candidate action At. Therefore, it gen-
+erates the prediction Pt+1 ∼pD( · | St, At) to match the
+next state St+1 which would follow the action At. The state
+transition and the corresponding prediction are
+St+1 ∼pD( · | St, At),
+Pt+1 = Fϕ(St, At),
+(1)
+where D is the environment dynamics, pD is its transition
+distribution, and Fϕ is the learned predictor with parameters
+ϕ. Let Dtrain denote training dynamics and Dtest the fixed
+dynamics in one test condition. When the environment dy-
+namics at test time change Dtrain̸ = Dtest, which leads to
+distribution mismatch through dynamics shift
+Strain
+t+1 ∼pDtrain( · | St, At),
+Stest
+t+1 ∼pDtest( · | St, At),
+pDtrain( · | St, At)̸ = pDtest( · | St, At).
+(2)
+It can be seen that this distribution mismatch arises from
+inaccurate predictions of the outcomes induced by At under
+the Dtest condition.
+Existing works observe that recent transitions can char-
+acterize the effect of environmental changes on actions
+[25, 28]. They thus propose to bridge this mismatch by ex-
+tracting samples from historical action streams into a buffer
+for auxiliary updates. However, the same action can lead
+to different task outcomes under different environment dy-
+namics and decision contexts [12, 15]. Indiscriminately
+applying an executed action would not attribute the accu-
+rate effect of environmental dynamics on the current state.
+Therefore, we instead consider how the changed dynamics
+alter the task outcomes caused by a series of alternative ac-
+tions, and use the outcomes to adapt action selection.
+3.2. Attribute Adaptation to Causal Modeling
+Environment dynamics would cause the same executed ac-
+tion to result in different effects on the current state. There-
+fore, the agent should determine which alternative actions
+would lead to better task outcomes when the dynamics have
+changed. Meanwhile, this effect can also be attributed back
+to the environment dynamics during the selection process.
+Specifically,
+let a denote a candidate action and
+Y Dtest
+t
+(a) denote the task outcome that would be ob-
+tained if a were executed from the same current state un-
+der the test dynamics.
+Let Og be the goal observation,
+Rollout(St, a; D) the resulting trajectory, and R denote the
+task outcome evaluator. Combining the transition relation
+in Eq. (1) with the test-time dynamics in Eq. (2) gives
+Y Dtest
+t
+(a) = R(Rollout (St, a; Dtest) , Og) .
+(3)
+3
+
+
+Agent    
+Encoder
+Adapter
+Executer
+Task       ~
+Action-conditioned World Model 
+Dynamic Environment
+……
+(c) Causal 
+Attribution
+……
+……
+……
+Environment
+Task Outcomes
+(AWM)
+(b) AWM-based Agent
+(a) Causal Dynamics
+(d) Task-oriented Adaptation
+Counterfactual Attribution
+Figure 2. Overview of PAIRS. (a) A dynamics shift changes the environment response to the same action, as formalized by the causal
+dynamics model in Fig. 1. (b) At each decision state, the AWM-based agent samples multiple candidate action sequences. (c) Causal
+attribution compares action outcomes and constructs the preference set. (d) The adapter is updated with the causal preference objective.
+Unless causal attribution, the action selected by the agent
+reveals one such outcome, whereas the outcomes for al-
+ternative actions remain unobserved. To attribute the test-
+time adaptation problem back to the environment dynam-
+ics through the outcomes induced by actions, we focus on
+potential causal modeling [8, 21], and apply counterfactual
+attribution to capture these effects by
+Pt =
+n
+∆Y Dtest
+t
+(do[At = a] −do[At = a′])
+o
+At .
+(4)
+The set in Eq. (4) contains the task outcomes that would
+result from executing different candidate actions from the
+same state St under the test-time dynamics Dtest. For each
+candidate a, do(At = a) specifies the intervention [17], and
+R(Rollout(St, a; Dtest), Og) evaluates the task outcomes.
+3.3. Task-oriented Causal Dynamics
+Based on Causal Modeling formulated in 3.2, we character-
+ize the AWM-based agent with four components, therefore
+constructing the task-oriented causal dynamics.
+As shown in Fig. 1, the agent πt first observes the cur-
+rent state St and selects an action At, while the world
+model p predicts the action-conditioned next state Pt+1 =
+Fϕ(St, At). Meanwhile, the environment evolves with dy-
+namics D and produces the realized state St+1. The task
+then specifies a goal observation Og and evaluates the re-
+sulting trajectory τt with an outcome evaluator R, which
+maps a trajectory and the goal to a scalar task outcome:
+Yt = R(τt, Og),
+τt = Rollout(St, At; D).
+(5)
+Here τt is the resulting trajectory. Thus Og defines what the
+agent is trying to achieve, while Yt is the measured outcome
+of executing the action.
+The existing adaptation interface updates the prediction
+branch by reducing the discrepancy between Pt+1 and the
+observed next state. Our formulation instead treats the ac-
+tion as the intervention whose consequence is evaluated by
+Yt. Section 4 operationalizes this framework by proposing
+multiple actions from one restored context, executing them
+under Dtest, comparing their outcomes, and then training
+an action adapter from those comparisons.
+4. Method: PAIRS
+In this section, we propose PAIRS, a AWM-based agent
+framework that applies causal dynamics to attribute the dy-
+namic environment to task-oriented test-time adaptation.
+As established in Sec. 3, test-time adaptation requires
+comparing the task outcomes of alternative actions under
+the changed environment dynamics. PAIRS follows the four
+components in Fig. 2. Specifically, the AWM-based agent
+first proposes action sequences, matched executions reveal
+their task outcomes. Secondly, it applies causal attribution
+to convert the outcomes into action preferences. Finally,
+these preferences would be attributed to causal losses and
+4
+
+
+update a lightweight adapter within the agent, while the en-
+coder, AWM and executor remaining fixed.
+4.1. AWM-Based Agent Rollout
+We first study how the changed environment dynamics al-
+ter the task outcomes caused by alternative actions. The
+AWM-based agent provides the action executor to sample
+n branches to achieve the objective og. At the decision time
+t, the agent receives the encoded state St and the task goal
+og and applies the executer to sample an action sequence
+At ∼πt( · | St, og),
+a = (at, . . . , am),
+(6)
+where a contains the successive actions generated by the
+agent. To causally attribute the action outcomes affected
+by environmental dynamics, the agent samples from the ex-
+ecuter multiple times at each decision time t to obtain n
+alternative action branches.
+After every action at, the resulting state would be ob-
+served and reused to generate the next action at+1 within
+this branch. Based on these series of alternative actions, we
+consider candidate k, the resulting trajectory is
+τ k = Execute(St, ak
+t ; Dtest),
+k = 1, . . . , n.
+(7)
+In particular, all action branches start from the same re-
+stored state St with the same task goal og and environment
+dynamics Dtest. The final action ak
+m from branch k would
+be evaluated after the task termination, so that each com-
+plete action branch receives one comparable task outcome.
+4.2. Causal Attribution
+Based on the potential causal modeling formulated in 3.3,
+we then attribute the action outcomes affected by the envi-
+ronment dynamics through counterfactual pairing. Specifi-
+cally, for each executed trajectory τ k, we compare the tra-
+jectory with the goal Og and then obtains
+Y k = R(τ k, og),
+k = 1, . . . , n.
+(8)
+Here, Y k is a measured task outcome, neither a predicted
+state nor the difference between two observed states. There-
+fore, we quantify the outcomes of actions induced by envi-
+ronment dynamics at the difference level of counterfactual
+pairing. A series of alternative action branches executed by
+the Agent πt with Dtest and the same state St can be applied
+for counterfactual attribution.
+Subsequently, we rank the alternative branches by their
+measured outcomes. We further denote the better and worse
+members of an informative comparison by (a+, Y +) and
+(a−, Y −), respectively. The empirical causal contrast is
+∆Y = bτ = Y + −Y −.
+(9)
+In practical implementation, as for binary tasks, we use
+the measured success outcome, while tasks with graded
+progress use the corresponding trajectory score or return.
+4.3. Task-Oriented Adaptation
+We then use the contrastive causal attribution to train a pol-
+icy adapter. Once trained, the adapter uses the current con-
+text to assign a higher probability to the action sequence
+with the better measured outcome. This avoids the need to
+re-execute alternative actions and compare their outcomes.
+Specifically, for training data, we collect the candidate
+outcome set At from n executed branches and form the in-
+formative preference pairs Pt:
+At =
+
+(a1, Y 1), . . . , (an, Y n)
+	
+,
+(10)
+Pt =
+
+(a+, a−) : (a+, Y +), (a−, Y −) ∈At, Y + > Y −	
+,
+(11)
+where a+ and a−denote the better and worse sequences in
+one pair. Therefore, for the action outcomes generated by
+alternative branches, we take og as the reference, and then
+define the pairwise probability-ratio loss as:
+Lcausal = −1
+|Pt|
+X
+Pt
+log
+πt(a+ | St, Og)
+πt(a+ | St, Og) + πt(a−| St, Og).
+(12)
+This loss increases the relative probability of the sequence
+whose measured outcome is better, while retaining the
+action-generation interface of the AWM-based agent.
+Subsequently, the adapter is trained together with a task-
+preservation objective Ltask that keeps the original agent
+task behavior stable:
+Ladapt = Ltask + λcausalLcausal.
+(13)
+Here Ltask preserves the task-oriented behavior of the pre-
+trained AWM-based agent, whereas Lcausal uses test-time
+measured outcomes to change action selection. The hyper-
+parameter λcausal sets the weight of Lcausal in the training
+objective. At reuse time, the trained adapter produces a
+correction for the current agent action in one forward pass,
+while no new branch execution is required for that decision.
+5. Experiments
+In this section, we evaluate the effectiveness of PAIRS and
+examine the roles of its adaptation target, paired supervi-
+sion, and cross-planner transfer. We address four research
+questions:
+• (Effectiveness) RQ1: Does PAIRS improve task perfor-
+mance under test-time dynamics shifts while preserving
+nominal-task performance?
+• (Prediction-based adaptation) RQ2:
+Does adapting
+transition prediction alone recover task performance un-
+der changed dynamics?
+• (Ablation) RQ3: Does pairing measured task outcomes
+improve task-oriented adaptation?
+• (Transferability) RQ4: Can the learned PAIRS adapter
+improve another AWM-based planner without retraining?
+5
+
+
+PushT
+command
+attenuation
+×0.5
+PushCube
+t = 0
+t = ­2
+command
+delay
+2 steps
+Door
+command
+rotation
+42°
+Drawer Open
+command
+rotation
+30°
+Button Press
+command
+rotation
+30°
+Reacher
+command
+attenuation
+×0.5
+TwoRoom
+command
+attenuation
+×0.5
+OGBench Cube
+command
+attenuation
+×0.5
+train dynamics
+test dynamics
+Figure 3. Train- and test-time dynamics across the eight tasks. Gray arrows indicate the train-time dynamics, whereas red arrows show
+how the same action is transformed by the test-time dynamics.
+5.1. Experimental Setup
+Tasks and dynamics shifts.
+We evaluate eight tasks:
+PushT [4], ManiSkill PushCube [23], RoboSuite Door [30],
+MetaWorld Drawer Open and Button Press [26], DMCon-
+trol Reacher [24], LE-WM TwoRoom [12], and OGBench
+Cube [16]. Figure 3 illustrates command attenuation (×0.5)
+on PushT, Reacher, TwoRoom, and Cube. PushCube uses
+a two-command delay. Door uses a 42◦action rotation,
+while Drawer and Button use 30◦rotations. Task objec-
+tives and observation and action spaces remain unchanged.
+Additional PushT shifts are reported in Appendix B.2.
+Baseline methods.
+LE-WM/Frozen [12] performs no
+adaptation. AdaJEPA [25] updates prediction online from
+executed transitions. Factual FT (fine-tuning) fits a pre-
+diction adapter to factual transitions from the same ac-
+quired executions as PAIRS. Do-JEPA-P [20] adds paired
+action-effect supervision. P denotes our use of Do-JEPA’s
+planning-adapter variant. PAIRS learns action corrections
+from paired task-outcome preferences. Unpaired and Shuf-
+fled ablate the pairing of this supervision. C-JEPA [15] is
+used to evaluate cross-planner transfer.
+Evaluation protocol and metrics.
+We report task success
+rates at the end of execution, using the same held-out start-
+ing conditions and goals for all methods. For each adapted
+method, we average success rates over three fitting seeds
+within each task. The overall score is the equally weighted
+average across the eight tasks. Statistical details appear in
+Appendix C.4.
+Implementation details.
+All methods in the primary
+comparison start from the same task-specific pretrained LE-
+WM checkpoint and use the same base planner. Pretraining,
+adaptation hyperparameters, and data splits are detailed in
+Appendix C.
+5.2. Task Performance (RQ1)
+PAIRS improves task completion under changed dy-
+namics.
+Table 1 compares the five methods across eight
+tasks. PAIRS achieves the highest average success, improv-
+ing Frozen from 42.6% to 55.8% (+13.2 points, 31.0% rel-
+ative). On PushT, success increases from 9.0% to 39.6% un-
+der attenuated commands. On Drawer and Button, rotated
+commands reduce frozen success to 22.0% and 0.0%, while
+PAIRS reaches 51.0% and 30.7%. These gains show that
+measured task outcomes can guide action correction when
+the original commands no longer produce effective motion
+or contact. The prediction-based comparisons are analyzed
+in RQ2.
+PAIRS largely preserves nominal-task performance.
+Under unchanged dynamics, PAIRS averages 75.0% suc-
+cess compared with 75.4% for Frozen (Table S2).
+The
+paired-outcome objective therefore improves shifted-task
+performance with a small change in average nominal perfor-
+mance. The task-preservation term retains the base agent’s
+successful behavior while the adapter learns corrections
+from the alternative executions.
+Closed-loop executions show where the corrections mat-
+ter.
+Figure 4 shows three states from each execution. On
+PushT, the displayed controls leave the block misaligned
+6
+
+
+Table 1. Task success under changed dynamics. Final-step success (%) with a common task-specific LE-WM [12] agent. Factual FT
+and Do-JEPA-P fit the same executed branch pools as PAIRS. AdaJEPA [25] adapts online. Avg. weights the eight tasks equally. Nominal
+results appear in Table S2. Bold marks the best displayed value. ∆is PAIRS minus Frozen in percentage points.
+Changed dynamics
+Method
+PushT
+PushCube
+Door
+Drawer
+Button
+Reacher
+TwoRoom
+Cube
+Avg.
+Frozen / LE-WM [12]
+9.0
+88.0
+82.0
+22.0
+0.0
+19.3
+56.0
+64.7
+42.6
+AdaJEPA [25]
+7.7
+86.0
+81.0
+22.0
+0.0
+20.7
+54.3
+66.7
+42.3
+Factual FT
+8.3
+88.0
+79.7
+22.3
+0.0
+20.7
+55.6
+66.3
+42.6
+Do-JEPA-P [20]
+9.1
+88.0
+79.3
+22.7
+0.0
+18.2
+55.8
+65.8
+42.4
+PAIRS
+39.6
+86.7
+84.0
+51.0
+30.7
+25.2
+64.0
+65.4
+55.8
+∆vs. Frozen
++30.6
+−1.3
++2.0
++29.0
++30.7
++5.9
++8.0
++0.8
++13.2
+PushT
+failed
+failed
+failed
+success
+failed
+failed
+failed
+success
+open！
+failed
+failed
+failed
+success
+PushCube
+Door
+LE-WM/Frozen
+AdaJEPA
+Do-JEPA-P
+PAIRS
+Figure 4. PAIRS adapts task execution under changed dynamics. Rows compare LE-WM/Frozen [12], AdaJEPA [25], Do-JEPA-
+P [20], and PAIRS from matched starts and goals. Each triplet shows successive states under command attenuation (PushT [4]), delayed
+commands (ManiSkill PushCube [23]), or action rotation (RoboSuite Door [30]). On PushT and Door, PAIRS recovers object alignment
+and door opening where the displayed controls fail. The remaining tasks appear in Appendix D.
+with its target, while PAIRS brings it into alignment. On
+Door, PAIRS reaches an open-door configuration where
+the displayed controls fail.
+These examples connect the
+success-rate gains to the resulting object motion and task
+configuration.
+The other five tasks are shown in Ap-
+pendix D. Additional PushT rotation and attenuation results
+appear in Appendix B.2.
+5.3. Prediction-Based Adaptation (RQ2)
+Prediction updates do not recover the same task per-
+formance.
+Table 1 separates online factual updates (Ada-
+JEPA) from same-data prediction adapters (Factual FT and
+Do-JEPA-P). Their average success rates are 42.3%, 42.6%,
+and 42.4%, compared with 55.8% for PAIRS. On But-
+Table 2. Measured versus imagined outcomes on PushT [4].
+Task success (%) in three independent collections.
+Both label
+sources refer to the same five-command endpoint.
+Outcome source
+Collection 1
+2
+3
+Imagined
+24.7
+21.3
+28.0
+Executed
+34.0
+28.0
+35.3
+ton, all three prediction-based methods retain 0.0% success,
+while PAIRS reaches 30.7%. On Drawer, their rates remain
+near 22%, while PAIRS reaches 51.0%. In these settings,
+updating action-conditioned prediction does not yield the
+corrections needed to complete the task.
+7
+
+
+Table 3. Pairing in executed counterfactual supervision. Final-step task success (%) on the same changed-dynamics test contexts and
+three adapter fits. Only the correspondence of ranking targets changes. Task-preservation and calibration feedback remain matched.
+Supervision
+PushT
+PushCube
+Door
+Drawer
+Button
+Reacher
+TwoRoom
+Cube
+Avg.
+Unpaired
+42.9
+88.0
+81.7
+42.0
+32.7
+22.4
+59.1
+64.7
+54.2
+Shuffled
+12.3
+88.0
+82.7
+30.0
+10.3
+19.3
+56.7
+64.7
+45.5
+PAIRS
+39.6
+86.7
+84.0
+51.0
+30.7
+25.2
+64.0
+65.4
+55.8
+Table 4. Cross-planner transfer on PushT. A PAIRS adapter
+acquired with LE-WM [12] is applied to C-JEPA [15] without re-
+training or new collection. Success (%) uses 50 matched evalua-
+tions per acquisition collection.
+Acquisition collection
+Planner
+1
+2
+3
+Avg.
+C-JEPA
+26.0
+22.0
+22.0
+23.3
+C-JEPA + PAIRS
+54.0
+42.0
+56.0
+50.7
+The adaptation target matters with the same executed
+alternatives.
+Factual FT and Do-JEPA-P use the same ac-
+quired executions as PAIRS, so their comparison holds ac-
+cess to alternative outcomes fixed. PAIRS exceeds them by
+13.2 and 13.5 points on average. The prediction adapters fit
+latent transitions and action effects. PAIRS instead super-
+vises which action sequence better accomplishes the goal.
+This comparison supports using measured task outcomes to
+train action selection under changed dynamics.
+Measured outcomes provide more effective preference
+targets.
+Table 2 fixes candidate commands, adapter ar-
+chitecture, fitting groups, and optimization, and changes
+only whether preferences use measured or imagined five-
+command outcomes. Measured supervision improves suc-
+cess in all three independent collections, with an aver-
+age gain of 7.8 points and a hierarchical 95% interval of
+[4.0, 11.8]. Both sources evaluate the same commands and
+endpoint duration. Actual executions expose their task con-
+sequences under the changed dynamics, allowing prefer-
+ences to reflect the environment’s response without relying
+on the frozen predictor’s imagined endpoint. Appendix B.5
+details the comparison.
+5.4. Paired-Supervision Ablations (RQ3)
+Associating actions with their measured outcomes im-
+proves adaptation.
+We fix the acquired executions,
+adapter, and task-preservation feedback. Unpaired uses out-
+come rankings from other decision contexts. Shuffled rear-
+ranges preference targets among candidate actions within
+each context. Table 3 reports 55.8% average success for
+PAIRS, compared with 54.2% for Unpaired and 45.5% for
+Shuffled. The gap to Shuffled is visible on PushT (39.6%
+versus 12.3%), Drawer (51.0% versus 30.0%), and Button
+(30.7% versus 10.3%). When an action receives another
+candidate’s preference target, the training signal no longer
+identifies the action that produced the better task outcome.
+PAIRS retains this action–outcome pairing.
+Pairing outcomes within their decision context adds use-
+ful information.
+Unpaired retains within-ranking action
+contrasts and task-preservation feedback, explaining why it
+remains stronger than Shuffled on average. PAIRS gains a
+further 1.6 average points by retaining outcomes from the
+same decision context. The difference is pronounced on
+Drawer (51.0% versus 42.0%), where the effect of a correc-
+tion depends on the current interaction state. Table S4 ad-
+ditionally repeats the comparison with three independently
+collected PushT [4] supervision pools. The per-collection
+display complements the fitting-seed results with a compar-
+ison after collecting supervision again. Appendix B.3 gives
+the acquisition protocol.
+5.5. Cross-Planner Transfer (RQ4)
+PAIRS transfers task-oriented action-effect preferences.
+Table 4 applies the PAIRS adapter acquired with LE-
+WM [12] to C-JEPA [15]. Success improves from 23.3% to
+50.7% (2.2×), without retraining the adapter or collecting
+new alternative executions. The adapter improves C-JEPA
+in all three independent collections, with gains of 28, 20,
+and 34 points. This consistency shows that transfer is not
+restricted to one acquired supervision pool.
+The transferred component is the learned correction of
+proposed actions.
+Paired executions compare how alter-
+native actions change the task outcome under the target
+dynamics, and train the adapter to prefer the more effec-
+tive alternatives. The common action interface allows the
+fixed adapter to apply these corrections to C-JEPA’s pro-
+posals. The observed transfer supports task-relevant action-
+effect knowledge that remains useful when the proposal-
+generating planner changes. The receiving planner does not
+repeat the original alternative executions or optimize the
+PAIRS adapter. Candidate coverage and acquisition costs
+are reported in Appendices B.7 and B.8.
+8
+
+
+6. Conclusion
+We proposed PAIRS for test-time adaptation of AWM-
+based
+agents
+under
+changed
+environment
+dynamics.
+Through the potential outcomes framework, PAIRS turns
+alternative executions from the same restored decision con-
+text into executed counterfactual supervision. Preferences
+derived from paired outcomes train a lightweight adapter
+to correct actions while the pretrained world model and
+base controller remain fixed. Experiments across eight tasks
+show 55.8% average final-step success under changed dy-
+namics, compared with 42.6% for the frozen agent. PAIRS
+has the highest average among the compared AWM adapta-
+tion methods and exceeds the same-pool factual and paired-
+effect predictor updates by 13.2 and 13.5 percentage points,
+respectively. Controlled comparisons support the value of
+preserving action–outcome correspondence and using exe-
+cuted outcomes for supervision. Together, these findings
+show that measured task outcomes can guide reusable ac-
+tion corrections without repeating alternative executions at
+subsequent decisions.
+The current formulation relies on
+restorable decision contexts and informative candidate ac-
+tions. Extending supervision acquisition to imperfect resets
+and improving candidate generation remain open directions.
+LLM Usage Statement
+OpenAI Codex (GPT-6) was used to organize notes
+provided by the authors, assist with literature searches,
+draft and edit manuscript text, and prepare evaluation
+protocols along with an auxiliary analysis script.
+It
+did not produce any of the experimental results or
+scientific figures reported in this paper.
+The authors
+take responsibility for claims, citations, code, and results.
+References
+[1] N´uria Armengol Urp´ı,
+Marco Bagatella,
+Marin
+Vlastelica, and Georg Martius. Causal action influ-
+ence aware counterfactual data augmentation. In Pro-
+ceedings of the 41st International Conference on Ma-
+chine Learning, pages 1709–1729. PMLR, 2024. 3
+[2] Fabien Baradel, Natalia Neverova, Julien Mille, Greg
+Mori, and Christian Wolf.
+Cophy: Counterfactual
+learning of physical dynamics. In International Con-
+ference on Learning Representations, 2020. 3
+[3] Ioana Bica, Ahmed M. Alaa, James Jordon, and Mi-
+haela van der Schaar. Estimating counterfactual treat-
+ment outcomes over time through adversarially bal-
+anced representations. In International Conference on
+Learning Representations, 2020. 3
+[4] Cheng Chi, Zhenjia Xu, Siyuan Feng, Eric Cousineau,
+Yilun Du, Benjamin Burchfiel, Russ Tedrake, and
+Shuran Song.
+Diffusion policy:
+Visuomotor pol-
+icy learning via action diffusion.
+The International
+Journal of Robotics Research, 44(10-11):1684–1704,
+2025. 6, 7, 8, 12, 13, 14, 16
+[5] Chelsea Finn and Sergey Levine. Deep visual fore-
+sight for planning robot motion.
+In IEEE Inter-
+national Conference on Robotics and Automation
+(ICRA), 2017. 2
+[6] Danijar Hafner, Timothy Lillicrap, Ian Fischer, Ruben
+Villegas, David Ha, Honglak Lee, and James David-
+son. Learning latent dynamics for planning from pix-
+els. In Proceedings of the 36th International Confer-
+ence on Machine Learning, pages 2555–2565. PMLR,
+2019. 1, 2, 3
+[7] Danijar Hafner, Timothy Lillicrap, Jimmy Ba, and
+Mohammad Norouzi. Dream to control: Learning be-
+haviors by latent imagination. In International Con-
+ference on Learning Representations, 2020. 1, 2, 3
+[8] Paul W. Holland. Statistics and causal inference. Jour-
+nal of the American Statistical Association, 81(396):
+945–960, 1986. 1, 3, 4, 11
+[9] Fredrik Johansson, Uri Shalit, and David Sontag.
+Learning representations for counterfactual inference.
+In Proceedings of The 33rd International Confer-
+ence on Machine Learning, pages 3020–3029. PMLR,
+2016. 3
+[10] Ashish Kumar, Zipeng Fu, Deepak Pathak, and Jiten-
+dra Malik. Rma: Rapid motor adaptation for legged
+robots. In Robotics: Science and Systems XVII, 2021.
+3
+[11] Michel Ma, Tianwei Ni, Clement Gehring, Pierluca
+D’Oro, and Pierre-Luc Bacon. Do transformer world
+models give better policy gradients? In Proceedings of
+the 41st International Conference on Machine Learn-
+ing, pages 33855–33879. PMLR, 2024. 2
+[12] Lucas Maes, Quentin Le Lidec, Damien Scieur, Yann
+LeCun, and Randall Balestriero. LeWorldModel: Sta-
+ble end-to-end joint-embedding predictive architec-
+ture from pixels.
+arXiv preprint arXiv:2603.19312,
+2026. 1, 2, 3, 6, 7, 8, 13, 14, 15, 16, 17
+[13] Valentyn Melnychuk, Dennis Frauen, and Stefan
+Feuerriegel. Causal transformer for estimating coun-
+terfactual outcomes. In Proceedings of the 39th In-
+ternational Conference on Machine Learning, pages
+15293–15329. PMLR, 2022. 3
+[14] Anusha Nagabandi,
+Ignasi Clavera,
+Simin Liu,
+Ronald S. Fearing, Pieter Abbeel, Sergey Levine,
+and Chelsea Finn.
+Learning to adapt in dynamic,
+real-world environments through meta-reinforcement
+learning.
+In International Conference on Learning
+Representations, 2019. 3
+[15] Heejeong Nam, Quentin Le Lidec, Lucas Maes, Yann
+LeCun, and Randall Balestriero. Causal-JEPA: Learn-
+9
+
+
+ing world models through object-level latent masking.
+In Proceedings of the 43rd International Conference
+on Machine Learning, pages 91808–91832. PMLR,
+2026. 1, 2, 3, 6, 8, 12
+[16] Seohong Park, Kevin Frans, Benjamin Eysenbach,
+and Sergey Levine. OGBench: Benchmarking offline
+goal-conditioned RL. In International Conference on
+Learning Representations, 2025. 6, 13, 14, 16, 17
+[17] Judea Pearl. Causality: Models, Reasoning, and In-
+ference. Cambridge University Press, 2 edition, 2009.
+4, 11
+[18] Silviu Pitis, Elliot Creager, and Animesh Garg. Coun-
+terfactual data augmentation using locally factored dy-
+namics. In Advances in Neural Information Process-
+ing Systems, pages 3976–3990. Curran Associates,
+Inc., 2020. 3
+[19] Kate Rakelly, Aurick Zhou, Chelsea Finn, Sergey
+Levine, and Deirdre Quillen.
+Efficient off-policy
+meta-reinforcement learning via probabilistic context
+variables.
+In Proceedings of the 36th International
+Conference on Machine Learning, pages 5331–5340.
+PMLR, 2019. 3
+[20] Hossein Resani and Javen Qinfeng Shi.
+Do-JEPA:
+From masking to intervention in latent world models.
+arXiv preprint arXiv:2609.37378, 2026. 1, 6, 7, 13,
+15
+[21] Donald B. Rubin. Estimating causal effects of treat-
+ments in randomized and nonrandomized studies.
+Journal of Educational Psychology, 66(5):688–701,
+1974. 1, 3, 4, 11
+[22] Uri Shalit, Fredrik D. Johansson, and David Sontag.
+Estimating individual treatment effect: generalization
+bounds and algorithms. In Proceedings of the 34th
+International Conference on Machine Learning, pages
+3076–3085. PMLR, 2017. 3
+[23] Stone Tao, Fanbo Xiang, Arth Shukla, Yuzhe Qin,
+Xander Hinrichsen, Xiaodi Yuan, Chen Bao, Xinsong
+Lin, Yulin Liu, Tse-Kai Chan, Yuan Gao, Xuanlin Li,
+Tongzhou Mu, Nan Xiao, Arnav Gurha, Viswesh Na-
+gaswamy Rajesh, Yong Woo Choi, Yen-Ru Chen,
+Zhiao Huang, Roberto Calandra, Rui Chen, Shan Luo,
+and Hao Su. Demonstrating GPU Parallelized Robot
+Simulation and Rendering for Generalizable Embod-
+ied AI with ManiSkill3. In Proceedings of Robotics:
+Science and Systems, 2025. 6, 7, 13, 14, 17
+[24] Yuval Tassa, Yotam Doron, Alistair Muldal, Tom
+Erez, Yazhe Li, Diego de Las Casas, David Budden,
+Abbas Abdolmaleki, Josh Merel, Andrew Lefrancq,
+Timothy Lillicrap, and Martin Riedmiller.
+Deep-
+Mind Control Suite. arXiv preprint arXiv:1801.00690,
+2018. 6, 13, 14, 16, 17
+[25] Ying Wang, Oumayma Bounou, Yann LeCun, and
+Mengye Ren.
+AdaJEPA: An adaptive latent world
+model. arXiv preprint arXiv:2606.32026, 2026. 1,
+3, 6, 7, 13, 15, 16
+[26] Tianhe Yu, Deirdre Quillen, Zhanpeng He, Ryan
+Julian, Karol Hausman, Chelsea Finn, and Sergey
+Levine. Meta-world: A benchmark and evaluation for
+multi-task and meta reinforcement learning. In Pro-
+ceedings of the Conference on Robot Learning, pages
+1094–1100. PMLR, 2020. 6, 13, 14, 16, 17
+[27] Wenhao Yu, Jie Tan, C. Karen Liu, and Greg Turk.
+Preparing for the unknown: Learning a universal pol-
+icy with online system identification. In Robotics: Sci-
+ence and Systems XIII, 2017. 3
+[28] Zheyuan Zhang, Suyu Ye, Nakul Agarwal, Hos-
+sein Nourkhiz Mahjoub, Ehsan Moradi Pari, Daniel
+Khashabi, Tianmin Shu, and Vaishnav Tadiparthi.
+JEPA-TTT: Persistent test-time training of latent
+world models for planning under dynamics shifts.
+arXiv preprint arXiv:2610.00722, 2026. World Mod-
+els in Physical AI Workshop at NeurIPS 2026. 1, 3
+[29] Gaoyue Zhou, Hengkai Pan, Yann LeCun, and Ler-
+rel Pinto. DINO-WM: World models on pre-trained
+visual features enable zero-shot planning. In Proceed-
+ings of the 42nd International Conference on Machine
+Learning, pages 79115–79135. PMLR, 2025. 3
+[30] Yuke Zhu, Josiah Wong, Ajay Mandlekar, Roberto
+Mart´ın-Mart´ın,
+Abhishek Joshi,
+Kevin Lin,
+Ab-
+hiram Maddukuri, Soroush Nasiriany, and Yifeng
+Zhu.
+robosuite: A modular simulation framework
+and benchmark for robot learning.
+arXiv preprint
+arXiv:2009.12293, 2020. 6, 7, 13, 14, 17
+10
+
+
+This appendix provides notation and theoretical analysis
+(Appendix A), further analyses of task outcomes and reuse
+(Appendix B), implementation details (Appendix C), and
+qualitative results and a video guide (Appendix D).
+A. Notation and Theoretical Analysis
+We analyze the paired task outcomes defined in Section 4.2
+and their use in the adaptation objective of Section 4.3.
+A.1. Notation
+Table S1 summarizes the notation.
+The n candidate
+branches are ak, their measured outcomes are Y k, and Pt
+is the set of strictly ordered action pairs in Eq. 11. We use
+Og for the goal observation; og denotes the same goal. The
+candidate-set study also denotes its candidate count by K.
+Equation
+4
+expresses
+the
+attribution
+comparisons
+through outcome contrasts. Equation 11 represents infor-
+mative comparisons as ordered action pairs for adaptation.
+Throughout this supplement, Pt denotes this ordered-pair
+representation; the sign of the measured contrast determines
+the ordering.
+Table S1. Notation for paired task outcomes and adaptation.
+Symbol
+Meaning
+Ot, Og
+Current and goal observations
+Eη, St
+Encoder and encoded state St = Eη(Ot)
+Dtrain, Dtest
+Training and fixed test dynamics
+Fϕ, Pt+1
+Predictor and prediction Fϕ(St, At)
+πt, At
+Agent policy and selected action
+ak, τ k, Y k
+Candidate branch, trajectory, and task outcome
+R
+Task evaluator, Y k = R(τ k, Og)
+At, Pt
+Candidate–outcome set and preference pairs
+∆Y, bτ
+Measured outcome contrast Y + −Y −
+Ltask, Lcausal
+Task-preservation and paired preference losses
+λcausal
+Preference-loss weight in Ladapt
+xt
+Complete restorable decision context
+µt(ak)
+Conditional mean task outcome
+∆ij
+t
+Mean contrast between candidates i, j
+n
+Number of candidate action branches
+ρ, L
+Restoration bound and local Lipschitz constant
+ϵobs, ϵ
+Outcome-noise bound and total
+measurement-error bound
+A.2. Paired outcome identification
+Fix a decision time t, goal Og, and test dynamics Dtest.
+The restorable context xt comprises the physical state and
+the controller history and buffers required to reproduce
+that decision. The encoded observation is St = Eη(Ot).
+Each candidate ak specifies an alternative action branch
+with a fixed continuation rule; commands may be replanned
+from subsequent observations within the branch, as in Sec-
+tion 4.1. The measured result is Y k = R(τ k, Og), and its
+conditional mean is µt(ak) = E[Y k | xt, ak].
+Under consistency and correct restoration [8, 17, 21],
+write
+Y k = b(xt) + r(xt, ak) + εk,
+E[εk | xt, ak] = 0. (S1)
+Here b is the context-dependent baseline and r is the branch-
+dependent contribution. The shared baseline cancels in a
+paired comparison:
+∆ij
+t := µt(ai) −µt(aj) = r(xt, ai) −r(xt, aj).
+(S2)
+Linearity of expectation gives
+E[Y i −Y j | xt, ai, aj] = ∆ij
+t ,
+(S3)
+provided the paired execution preserves each candidate’s
+outcome marginal.
+Independence between the two out-
+comes is not required. Conditional on the fixed context and
+candidates, their contrast variance is
+Var(Y i −Y j) = σ2
+i + σ2
+j −2 Cov(Y i, Y j).
+(S4)
+Positive covariance reduces contrast variance. The observed
+contrast ∆Y
+= Y + −Y −determines which executed
+branch is preferred.
+A.3. Restoration error and action ranking
+Suppose candidate k is executed from a restored context
+xt,k with d(xt,k, xt) ≤ρ. Let µ(a; x) denote the condi-
+tional mean at context x, so µt(a) = µ(a; xt). Assume the
+local regularity condition |µ(ak; xt,k)−µt(ak)| ≤Lρ. The
+triangle inequality gives
+E[Y i −Y j] −∆ij
+t
+ ≤2Lρ.
+(S5)
+The same bound holds under randomly restored configura-
+tions satisfying the distance bound almost surely.
+On an event where each measured outcome differs from
+its restored-context mean by at most ϵobs, restoration and
+measurement errors combine as
+max
+1≤k≤n |Y k −µt(ak)| ≤Lρ + ϵobs =: ϵ.
+(S6)
+Here ϵobs is the measurement-noise tolerance for the stated
+event.
+Proposition 1 (Selection from paired task outcomes). Let
+a⋆maximize µt over the n candidates and let ba = abk, where
+bk ∈arg maxk Y k. On the event in Eq. (S6),
+µt(a⋆) −µt(ba) ≤2(Lρ + ϵobs).
+(S7)
+11
+
+
+Proof. Let k⋆index a⋆. Then
+µt(a⋆) −µt(ba) = µt(a⋆) −Y k⋆
++ Y k⋆−Y
+bk
++ Y
+bk −µt(ba) ≤2ϵ.
+(S8)
+Measured-outcome maximization makes the middle term
+nonpositive; each remaining term is at most ϵ.
+Preference ordering.
+On the same event, a mean gap
+µt(ai) −µt(aj) > 2ϵ implies Y i > Y j. Thus sufficiently
+accurate paired measurements provide correctly ordered ac-
+tion pairs for Pt and the preference objective in Eq. 12.
+The resulting guarantee bounds selection error within the
+measured candidate set. Held-out-start evaluations assess
+adapter reuse.
+B. Further Analysis of Task-Oriented Adapta-
+tion
+B.1. Nominal-task performance
+Table S2 evaluates whether PAIRS preserves task perfor-
+mance under unchanged dynamics. PAIRS achieves 75.0%
+average success, compared with 75.4% for Frozen.
+To-
+gether with the shifted-dynamics results in Table 1, this
+comparison shows that the average adaptation gain is ac-
+companied by a small change in nominal performance.
+B.2. Additional PushT dynamics shifts
+Table S3 compares PAIRS with its matched frozen agent un-
+der PushT [4] rotation and attenuation. The gains are 30.2
+and 30.6 points, respectively. Rotation changes command
+direction, while attenuation changes magnitude. The two
+studies evaluate action correction under these distinct com-
+mand transformations and retain their respective acquisition
+protocols.
+B.3. Independent acquisition and transfer protocol
+The candidate-support and transfer results in Table S7 use a
+separate PushT [4] acquisition study with three independent
+collections. Each collection schedules 64 contexts, seven
+candidate branches, and one repeated reference branch per
+context. The retained context counts are 64, 62, and 64. The
+correspondence study uses 150 evaluations per collection,
+and transfer to C-JEPA [15] uses 50 matched evaluations
+per collection. The candidate subsets reuse the acquired
+pool. The full collection cost is retained when comparing
+subsets.
+Tables S4 and 4 report the pairing and transfer results,
+respectively. Each acquisition repeat supplies a separate su-
+pervision pool. These collections are distinct from fitting
+seeds that share one pool. For C-JEPA transfer, the receiv-
+ing planner uses the fixed PAIRS adapter without another
+round of optimization or alternative execution.
+B.4. Preferences before task completion
+We examine whether PAIRS can obtain preferences when
+every candidate fails to complete the task. Table S5 shows
+that, across three PushT [4] collections, all seven candidates
+fail in 29 contexts, but 23 of these contexts retain at least
+one strict preference after ranking and tie handling. Graded
+progress distinguishes how far the unsuccessful candidates
+advance the task. PAIRS can therefore obtain informative
+action comparisons without a successful branch in every ac-
+quisition context.
+B.5. Outcome-source comparison protocol
+The measured-versus-imagined comparison in Table 2 uses
+three independent PushT [4] acquisition collections. Candi-
+date commands, adapter architecture, fitting groups, and op-
+timization are fixed. Imagined outcomes use the frozen pre-
+dictor’s endpoint after five commands. Measured outcomes
+encode the observed endpoint of the same commands. Both
+use the same goal embedding and relative-rank construc-
+tion. The collections retain 63, 62, and 63 valid groups,
+with 150 matched evaluations per collection.
+B.6. Increasing search versus learning a correction
+We compare PAIRS with increased planning search on the
+same 450 PushT [4] starts. Table S6 shows that increasing
+CEM to 1,200 samples and 120 elites raises frozen success
+from 23.8% to 27.3%, while PAIRS reaches 54.0%. Ex-
+panding search continues to rank proposals using the frozen
+model’s planning objective. PAIRS uses observed task out-
+comes to learn how those proposals should be corrected.
+The comparison supports adapting action selection under
+changed dynamics beyond increasing the number of pro-
+posals considered by frozen search.
+B.7. Candidate coverage
+Table S7 varies candidate support in the independent
+PushT [4] acquisition study. Increasing K from 2 to 7 raises
+the gain over Frozen from 14.7 to 33.3 points. Larger can-
+didate sets expose additional contrasts between alternative
+task outcomes. Each subset reuses the same acquired pool,
+so no new executions are collected for the subset compar-
+ison. The full acquisition cost is retained when comparing
+subsets.
+B.8. Acquisition cost and repeated deployment
+Table S8 reports the executed interaction cost of PAIRS, in-
+cluding fitting and calibration branches, repeated prefixes,
+and repeated reference branches. Three adapter fits share
+each acquired pool. PAIRS measures alternative outcomes
+12
+
+
+Table S2. Task success under nominal dynamics. Final-step success (%) on unchanged dynamics, using the same task interfaces and
+methods as Table 1. Avg. weights tasks equally. ∆is PAIRS minus Frozen in percentage points.
+Method
+PushT
+PushCube
+Door
+Drawer
+Button
+Reacher
+TwoRoom
+Cube
+Avg.
+Frozen / LE-WM [12]
+70.0
+88.0
+72.0
+65.0
+96.0
+72.3
+72.7
+67.3
+75.4
+AdaJEPA [25]
+57.7
+86.0
+72.0
+66.0
+95.0
+73.7
+72.7
+67.0
+73.8
+Factual FT
+67.4
+88.0
+72.0
+68.7
+96.0
+73.0
+72.8
+66.4
+75.5
+Do-JEPA-P [20]
+69.0
+88.7
+72.0
+68.3
+96.7
+71.2
+72.7
+67.6
+75.8
+PAIRS
+69.1
+87.3
+72.7
+64.7
+96.0
+71.1
+72.1
+67.1
+75.0
+∆vs. Frozen
+−0.9
+−0.7
++0.7
+−0.3
++0.0
+−1.2
+−0.6
+−0.2
+−0.4
+Table S3. PushT under rotation and attenuation. Each row
+compares PAIRS with its matched frozen agent. Rotation uses the
+original angular-correction adapter, with three independent collec-
+tions and 150 evaluations per collection. Attenuation follows Ta-
+ble 1.
+Dynamics
+Frozen
+PAIRS
+∆(pp)
+Rotation ±30◦
+23.8
+54.0
++30.2
+Attenuation ×0.5
+9.0
+39.6
++30.6
+Table S4. Pairing across independent PushT collections. Task
+success (%) under rotation, with 150 matched evaluations per col-
+lection. Frozen uses LE-WM [12]. Each PAIRS adapter and its
+controls use the same supervision pool within a collection.
+Acquisition collection
+Supervision
+1
+2
+3
+Avg.
+Frozen
+27.3
+18.0
+26.0
+23.8
+Unpaired
+28.7
+23.3
+25.3
+25.8
+Shuffled
+29.3
+21.3
+28.0
+26.2
+PAIRS
+56.7
+44.7
+60.7
+54.0
+Table S5. Preference availability among unsuccessful candi-
+dates.
+Collection
+Contexts
+All fail
+Strict pair
+1
+64
+8
+7
+2
+62
+9
+8
+3
+64
+12
+8
+Total
+190
+29
+23
+during acquisition and applies the learned correction at sub-
+sequent decisions without repeating those alternative execu-
+tions. For N deployment episodes, the acquisition compo-
+nent of the amortized interaction cost is Cacquire/N. This
+separates the one-time cost of obtaining preferences from
+the per-decision use of the trained adapter.
+Table S6. Increased search in the PushT diagnostic.
+Method
+Success (%)
+Frozen LE-WM [12]
+23.8
+Larger CEM search
+27.3
+PAIRS
+54.0
+Table S7. Candidate coverage in executed counterfactual su-
+pervision. Success gains over the matched frozen PushT [4] agent.
+Candidate subsets reuse the acquired pool.
+Candidate set
+Gain over Frozen
+K = 2 candidates
++14.7 pp
+K = 4 candidates
++29.6 pp
+K = 7 candidates
++33.3 pp
+Table S8. Executed acquisition interactions. Actual archived
+branch counts and physical steps, including repeated reference
+branches. The last column is acquisition steps amortized over 100
+deployment episodes.
+Task
+Branches
+Steps
+Steps / 100
+PushT [4]
+4,800
+205,704
+2,057.0
+PushCube [23]
+1,344
+40,275
+402.8
+Door [30]
+2,880
+230,400
+2,304.0
+Drawer [26]
+960
+144,000
+1,440.0
+Button [26]
+800
+120,000
+1,200.0
+Reacher [24]
+4,800
+195,895
+1,959.0
+TwoRoom [12]
+4,800
+140,098
+1,401.0
+OGBench Cube [16]
+4,800
+113,563
+1,135.6
+13
+
+
+C. Implementation Details
+C.1. LE-WM checkpoints and pretraining
+Model and data.
+We use task-specific LE-WM [12]
+checkpoints for the primary comparison.
+PushT [4],
+Reacher [24], TwoRoom [12], and OGBench Cube [16] use
+existing pretrained LE-WM weights with the correspond-
+ing expert-pushing, random-control, navigation, and expert
+cube datasets. For PushCube [23], Door [30], and Meta-
+World Drawer Open and Button Press [26], we train task-
+specific models on 10,000 nominal-dynamics trajectories
+per task, using the LE-WM prediction and SIGReg objec-
+tives.
+Architecture and optimization.
+RGB inputs are 224 ×
+224. The ViT-Tiny encoder uses 14 × 14 patches and 192-
+dimensional features.
+The predictor has six transformer
+layers, 16 attention heads, a 2048-dimensional MLP, and
+three context frames. Each model action block groups five
+physical commands. Its action encoder matches the task ac-
+tion dimension. Robot-task pretraining uses AdamW with
+learning rate 5 × 10−5, weight decay 10−3, batch size 128,
+bfloat16 precision, gradient clipping at 1, and a 100-epoch
+budget. SIGReg uses weight 0.09, 17 knots, and 1,024 pro-
+jections.
+Shared initialization.
+The task-specific checkpoint is
+fixed before adaptation fitting, calibration, and testing. All
+primary methods share that checkpoint and base planner.
+The three adapter-fitting seeds do not independently pre-
+train the AWM. The separate PushT acquisition and C-JEPA
+transfer study retains its own fixed agents and evaluation
+protocol.
+C.2. Task execution and acquisition
+PAIRS and the compared methods start from the same task-
+specific LE-WM [12] agent. Robot-task agents combine
+training-trajectory proposals with local world-model plan-
+ning. Each method receives the same current observation,
+goal, and five-action factual response prefix. CEM uses 300
+Table S9. Primary task execution and acquisition. Budgets
+and replanning intervals count physical commands. Fit/calibration
+counts are contexts per condition. The validation quarter is in-
+cluded in Fit.
+Task
+Budget Replan
+Test
+Fit
+Cal.
+PushT [4]
+50
+25
+300
+192
+48
+PushCube [23]
+50
+5
+50
+32
+24
+Door [30]
+80
+5
+100
+96
+48
+Drawer [26]
+150
+5
+100
+32
+8
+Button [26]
+150
+5
+100
+32
+8
+Reacher [24]
+50
+25
+300
+192
+48
+TwoRoom [12]
+50
+25
+300
+192
+48
+OGBench Cube [16]
+50
+25
+300
+192
+48
+samples, 30 iterations, 30 elites, and a horizon of five model
+blocks. Each block contains five physical commands. Ta-
+ble S9 gives physical budgets, replanning intervals, and
+held-out context counts.
+The command transformations are illustrated in Figure 3.
+All acquisition branches within a context share the goal and
+test dynamics. The restorable context includes the physical
+state, observation and action histories, pending commands,
+and required controller and random state. A repeated refer-
+ence branch checks execution consistency. New predictor-
+control evaluations additionally verify the archived factual
+commands, RGB prefix, and goal image exactly.
+PAIRS constructs candidate branches from the base
+proposals.
+The native four tasks use identity, gain and
+temporal-lead corrections, and CEM elite proposals. Robot
+rotations use a fixed grid of translational corrections.
+PushCube includes temporal leads and vertical translations.
+Candidate families are fixed before held-out evaluation and
+preserve the task action limits. All branches are executed
+from the common context, with the frozen agent continuing
+to replan within each branch.
+Fitting, validation, calibration, and test roles are sepa-
+rated by context.
+The primary native pools contain 192
+fitting contexts and 48 calibration contexts per condition.
+Door uses 96 and 48, Drawer and Button each use 32 and
+8, and PushCube uses 32 and 24. A grouped quarter of the
+fitting contexts is used for validation. Physical interaction
+counts are reported in Table S8.
+C.3. Adapters, prediction updates, and calibration
+PAIRS.
+PAIRS scores the fixed candidate family using
+observable command–response features and the base pro-
+posal. A locked feature projection is followed by a hidden
+layer of width 32 with Tanh and an output score for each
+candidate. Five fitted ensemble members provide the cor-
+rection score and its uncertainty. The encoder, world model,
+and base proposal mechanism remain fixed.
+14
+
+
+PAIRS orders candidate branches using measured suc-
+cess and task progress.
+Its preference objective uses
+outcome-gap weights on informative pairs in Eq. 12, to-
+gether with the success-preserving term in Eq. 13. Weights
+depend on the measured utility contrast and are normalized
+within the informative comparison set. The native PushT
+and Reacher objectives also weight contexts by their ob-
+served outcome range. Success-preservation uses the refer-
+ence action or the observed successful candidate set accord-
+ing to the locked task configuration. AdamW uses learning
+rate 10−3 and weight decay 10−2, with up to 800 updates
+(1,000 on Door), gradient clipping at 1, and validation pa-
+tience 80.
+Independent
+calibration
+contexts
+select
+a
+confidence
+threshold
+on
+the
+fixed
+grid
+{0.5, 0.55, 0.6, 0.65, 0.7, 0.75, 0.8, 0.9, 1.01}.
+PAIRS
+keeps the base action when confidence or training-support
+checks reject a correction.
+Both nominal and changed
+conditions enter calibration. The task-specific preservation
+budget is fixed before testing.
+AdaJEPA: online factual adaptation.
+AdaJEPA [25]
+updates the final predictor block and normalization at learn-
+ing rate 5 × 10−4 and the visual projector at 10−5. It uses
+one Adam step per replanning event, the five most recent
+executed blocks, and stop-gradient targets. Model weights,
+optimizer, and replay buffer reset independently for each
+evaluation context.
+Factual FT and Do-JEPA-P.
+Factual FT denotes factual
+fine-tuning: it fits a prediction adapter to observed transi-
+tions using a factual prediction loss. Do-JEPA-P denotes
+the planning-adapter implementation of Do-JEPA [20]. P
+stands for planning. It follows the centered action-effect
+adapter used in that work’s planning study and adds the
+paired effect objective. Both use the same executed alterna-
+tive action sequences and whole-context fitting/validation
+partitions as PAIRS. Frozen RGB encoding supplies the
+block-level latent observations. Both use the centered rank-
+16 residual of the published planning variant. Pretrained
+representation and predictor weights remain fixed.
+For
+predictor-trunk features h and a neutral-action reference h0,
+the adapted prediction is
+eF(S, a) = F(S, a)+g(h(S, a)−h0(S)),
+g(v) = BAv.
+(S9)
+The output factor B is initialized to zero. Dataset-constant
+action channels retain their original training mean in the
+neutral reference. Factual FT fits latent transitions. Do-
+JEPA-P adds the matched effect term:
+Lfact = E∥eF(S, a) −S′a∥2
+2,
+(S10)
+Lpair = Lfact + 1
+2E∥∆eF −∆S′∥2
+2,
+(S11)
+∆eF = eF(S, a) −eF(S, aref),
+∆S′ = S′a −S′ref.
+Effect comparisons use the first post-prefix block from the
+common state.
+The reference action aref is its executed
+base-policy reference branch.
+Both objectives include a
+weight-10 penalty for preserving the base model’s five-
+block autoregressive prediction. Adam uses learning rate
+10−4, batch size 64, and 10 epochs. Validation prediction
+MSE selects among checkpoints whose five-block error is
+at most 1.2× the frozen model’s. All optimization and se-
+lection use acquisition data.
+Pairing
+ablations.
+Unpaired
+exchanges
+complete
+ranking-target vectors between contexts within each condi-
+tion and fitting or validation partition. Shuffled permutes
+the candidate-to-ranking-target assignment within a con-
+text. Both retain true task-preservation labels and common
+calibration observations.
+Feature projection, candidate
+support, grouped partitions, and ensemble size match
+PAIRS within each training seed.
+C.4. Statistical units and outcome readouts
+The primary evaluation has 1,550 unique contexts per con-
+dition across eight tasks. Three adapter fits reuse their task’s
+acquisition pool and the same evaluation contexts. Their
+rates are averaged within each task before the eight task
+rates are averaged. Independent acquisition collections in
+the PushT reuse study are recorded separately from these
+fitting seeds.
+Final-step task success is the primary metric. Success
+attained earlier in a branch is a separate readout. PushT
+follows the goal-state and angle success predicate in its LE-
+WM [12] interface. Other tasks use the corresponding goal-
+success predicates of their implemented benchmark inter-
+faces. The scalar outcome used for preference construction
+may also include graded task progress. It supervises adap-
+tation and does not replace the final binary evaluation crite-
+rion.
+15
+
+
+D. Qualitative Results and Video Guide
+Additional PAIRS comparisons complement Figure 4.
+Drawer Open
+LE-WM/Frozen
+failed
+AdaJEPA
+failed
+Do-JEPA-P
+failed
+PAIRS
+success
+Button Press
+failed
+failed
+failed
+success
+Reacher
+failed
+failed
+failed
+success
+Figure S1. PAIRS restores task completion under rotation and attenuation. Rows follow Figure 4, using matched starts and goals.
+Drawer Open and Button Press (MetaWorld [26]) use rotated commands. Reacher (DMControl [24]) uses attenuated commands. Button
+close-ups show gripper–button separation during approach. PAIRS completes the selected tasks, while the displayed controls remain
+unsuccessful.
+TwoRoom
+LE-WM/Frozen
+failed
+AdaJEPA
+failed
+Do-JEPA-P
+failed
+PAIRS
+success
+OGBench Cube
+failed
+failed
+failed
+success
+Figure S2. PAIRS recovers passage and goal-directed object positioning. Under attenuated commands, PAIRS passes through the
+TwoRoom [12] doorway where the displayed controls stall. On OGBench Cube [16], PAIRS brings the cube within the completion
+tolerance while the controls remain displaced. The green volume marks the shared target position. Methods and row order follow Figure 4.
+The
+task
+videos
+compare
+PAIRS
+with
+LE-
+WM/Frozen [12], AdaJEPA [25], Unpaired, and Shuffled.
+Eight companion videos in videos/ cover execution on
+the eight tasks:
+• Video 1 — PushT [4]: object alignment under changed
+command effects, with the task goal reference.
+16
+
+
+• Video 2 — PushCube (ManiSkill) [23]: cube pushing
+with the shared visual world-model agent under delayed
+commands.
+• Video 3 — Door (RoboSuite) [30]: door-opening con-
+tinuations under action rotation.
+• Video 4 — Drawer Open (MetaWorld) [26]: approach,
+contact, and the resulting drawer configuration.
+• Video 5 — Button Press (MetaWorld) [26]: contact and
+final completion under rotated commands.
+• Video 6 — Reacher (DMControl) [24]: goal-directed
+arm motion under attenuated commands.
+• Video 7 — TwoRoom [12]: navigation through the door-
+way toward the goal.
+• Video 8 — Cube (OGBench) [16]: object positioning,
+with the final-state detail and goal reference.
+Evaluation scope.
+Comparative averages refer to the
+named AWM adaptation methods under the reported in-
+terfaces and budgets. Individual tasks need not share the
+average ranking. Do-JEPA-P denotes the published cen-
+tered planning-adapter variant implemented on the common
+agent, rather than the full slot-model training system. On-
+line factual adaptation and offline branch acquisition have
+distinct interaction schedules. The separate PushT acquisi-
+tion, search, and transfer studies retain their own protocols.
+Three fitting seeds share each acquisition pool, and quali-
+tative executions illustrate individual trajectories. Quantita-
+tive comparisons use the complete held-out evaluation sets.
+The conditional analysis in Appendix A applies to the mea-
+sured candidate set and restorable decision contexts.
+17

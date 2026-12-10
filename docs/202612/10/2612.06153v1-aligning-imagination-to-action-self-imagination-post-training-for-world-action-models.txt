@@ -1,0 +1,904 @@
+Title: Aligning Imagination to Action: Self-Imagination Post-Training for World Action Models
+
+URL Source: https://arxiv.org/pdf/2612.06153v1
+
+Published Time: Fri, 04 Dec 2026 04:00:03 GMT
+
+Number of Pages: 21
+
+Markdown Content:
+# Aligning Imagination to Action: Self-Imagination Post-Training for World Action Models 
+
+Bofang Jia 1†, Xinyang Song 1, Runxu He 1, Wei Xiao 2, Fengyin Ke 1, Haichao Liu 1,Qi Zhang 1, Bairan Zhang 1, Zhenyu Wu 3, Peizhi Tang 1, Minghui Lin 4, Shizhe Zhang 1,Jingsong Liang 1, Jingbo Gao 1, Yuquan Xue 1, Yudong Lin 1, Wanhua Li 1, Ziwei Wang 1B
+
+> 1
+
+Nanyang Technological University, 2Fudan University, 
+
+> 3
+
+Beijing University of Posts and Telecommunications, 4National University of Singapore 
+
+> †
+
+Project lead, BCorresponding author 
+
+Abstract 
+
+World Action Models (WAMs) scale well because their world model learns future prediction from large video corpora and an inverse dynamics action expert turns the imagined future into actions. Every action is decoded from the imagined future, so the world model must imagine futures that the action expert can execute. We refer to this as aligning imagination to action. However, offline training and most existing post-training supervise the world model with recorded observations and thereby align imagination to observation. Such supervision makes the imagined future similar to the recorded observation but does not tell the world model whether the action expert can execute this future. To address this supervision mismatch, we propose Self-Imagination Post-Training (SIP), which aligns imagination to action by supervising the world model with the futures it imagined in successful rollouts. The action expert has already decoded these futures into actions that completed the task, so they give the world model direct feedback on its own imagination. SIP selects them with one binary success label per rollout, fits the world model to them with its native flow-matching objective, and keeps the action expert frozen. We evaluate SIP on both simulation benchmarks and real-world scenarios, where it achieves high task success, generalizes across diverse perturbations, and supports reliable deployment on real robots. 
+
+Correspondence: jiabofang@outlook.com, ziwei.wang@ntu.edu.sg 
+
+Code: https://github.com/BofangJia/SIP 
+
+Project Page: https://bofangjia.github.io/SIP/ 
+
+# 1 Introduction 
+
+IDM-based World Action Models (WAMs) [2, 18, 21, 34, 37, 38] have become a promising route to general robot policies. They factorize control into a world model that imagines the future and an inverse dynamics action expert that decodes actions from it [10, 16]. This factorization offers two practical benefits. First, the world model can learn from large video corpora that carry no action labels. Second, the action expert only needs to solve inverse dynamics, which is a far lower-dimensional problem than predicting the future. However, the action expert decodes action from the imagined future, so the performance of such a policy depends on this future. We call an imagined future executable if the action expert can decode it into actions that complete the task. Therefore, the world model must imagine executable futures, and we refer to this as aligning imagination to action. Yet the world model is trained only on offline data and never learns whether its own imagined futures are executable, which leaves a gap between imagination and action. A natural remedy is post-training, and Figure 2 summarizes the existing approaches. Some 1arXiv:2612.06153v1 [cs.RO] 3 Dec 2026 Imagination Before Every Action 
+
+Observation 
+
+World 
+
+Model 
+
+Updated Imagined Future 
+
+Action 
+
+Expert 
+
+Frozen 
+
+Imagined Before the Action Recorded After Execution 
+
+# ≠
+
+SIP Aligns Imagination to Action 
+
+Existing Methods Align Imagination to Observation 
+
+Next Round 
+
+Rollout Success Figure 1. Aligning imagination to action. Most existing methods align imagination to the observation recorded after execution. SIP instead aligns imagination to action by supervising the world model with the futures imagined in successful rollouts. (a) Supervised WAM Adaptation              
+
+> World Model Action Expert
+> Imagined Future Action
+> Demonstrations / Teacher Predictions
+> Future Supervision Action Supervision
+> Aligns Imagination to Observation
+> (b) World Models for Action Optimization
+> World Model Action Expert
+> Imagined Future Action
+> Candidate Candidate Evaluation
+> Score
+> Action Selection / Policy Optimization
+> Improves Actions with Imagination
+> (c) Rollout-Based World Model Training
+> World Model Action Expert
+> Imagined Future Action
+> Policy Rollouts
+> Recorded Futures Success & Failure Fit to Recorded Futures
+> Aligns Imagination to Observation
+> (d) SIP (Ours)
+> World Model Action Expert
+> Imagined Future Action Updated Frozen
+> Policy Rollouts
+> Imagined Futures Success Label Fit to Imagined Futures Target
+> Aligns Imagination to Action
+
+Figure 2. Representative paradigms for improving World Action Models. (a) Supervised adaptation fits the world model to demonstrated or teacher futures and aligns imagination to observation. (b) Action optimization uses imagined futures to evaluate and improve candidate actions. (c) Rollout-based training fits the world model to the observations recorded after execution in all rollouts and again aligns imagination to observation. (d) SIP fits the world model to the futures imagined in successful rollouts and keeps the action expert frozen, which aligns imagination to action. 
+
+methods use the imagined futures to evaluate and improve actions [20, 35, 39, 41]. Other methods improve the imagined futures themselves by supervising the world model with the future observations recorded during rollouts [15, 27], teacher targets on the visited states [36], or expert futures [13]. This supervision aligns imagination to observation and narrows the gap. Despite this progress, aligning imagination to observation only makes the imagined future similar to a recorded observation. It does not tell the world model whether the action expert can execute this future. Similarity is measured in observation space, whereas executability is known only after the action expert decodes the future and the robot executes the actions in closed loop. Therefore, higher similarity does not necessarily make an imagined future more executable. Figure 1 shows a successful rollout in which the imagined future clearly differs from the observation recorded after execution. We refer to this as a supervision mismatch, in which the world model is trained to match observations while task success requires executable futures. The world model has already been fine-tuned on large-scale robot data, and more recorded data only adds supervision of the same kind. It therefore needs feedback on its own imagination rather than more data about the world. To address this supervision mismatch, we propose Self-Imagination Post-Training (SIP), which aligns 
+
+2imagination to action by supervising the world model with the futures it imagined in successful rollouts. Our key idea is to use rollout success as feedback on the imagined futures. In every successful rollout the action expert has already decoded the imagined futures into actions that completed the task, so these futures give the world model direct feedback on its own imagination. The world model generated these futures itself, so fitting them introduces no external visual targets and shifts it toward futures that the action expert can execute. Specifically, SIP first applies success-conditioned supervision, which uses one binary success label per rollout to select the futures imagined in successful rollouts as training targets. It then applies self-imagination flow matching, which fits the world model to these targets with its native flow-matching objective. The action expert stays frozen, so the world model learns to imagine what this action expert can execute. Experiments in simulation and on a real robot show that SIP improves several WAMs and generalizes to unseen perturbations. Our contributions are summarized below. 
+
+• We identify a supervision mismatch in IDM-based WAMs, in which existing supervision aligns imagination to observation while task success requires alignment to action. 
+
+• We propose SIP, a post-training framework that aligns imagination to action by supervising the world model with the futures it imagined in successful rollouts. 
+
+• We show on LIBERO, LIBERO-Plus, RoboTwin 2.0, and real-world robot tasks that SIP improves the performance of several IDM-based WAMs and generalizes to unseen perturbations. 
+
+# 2 Related Work 
+
+2.1 Supervised Adaptation of World Action Models 
+
+IDM-based World Action Models [2, 18, 21, 34, 37, 38] are trained on offline demonstrations, where the world model learns to predict future observations and the action expert learns to decode actions. WAM-OPD [36] extends this supervision beyond the original demonstrations by querying a frozen teacher on the states visited by the student policy, which reduces the distribution shift between training and deployment. VAMPO [13] instead optimizes the world model with rewards defined relative to expert future representations. Nevertheless, all these methods train the world model to match a demonstrated future, a teacher prediction, or an expert future. Such supervision aligns imagination to observation but does not tell the world model whether the action expert can execute its imagined futures. 
+
+2.2 World Models for Action Optimization 
+
+Another line of work uses the futures imagined by the world model to optimize actions. These methods pair candidate actions with their imagined futures and score them by task progress or predicted success [31, 39, 41], value estimates [20], or dynamics consistency and predictive reliability [7, 30, 35, 40]. The scores then guide test-time action selection or policy optimization. Cosmos Policy [20] and 𝜏 0-WM [41] combine future prediction with value or progress estimation to select action trajectories, while 
+
+𝑅 2-WAM [35] corrects its action-conditioned predictions with recorded observations and then uses them to reject inferior actions during post-training. These methods use imagination to improve actions, and when they update the world model they still fit it to recorded observations. 
+
+2.3 Rollout-Based World Model Training 
+
+The methods closest to ours train the world model on rollouts collected in deployment and thereby cover the states encountered in closed-loop execution. FACT [27] uses the success label of each rollout to supervise task progress prediction, Cosmos Policy [20] uses it to train its value function, and LoopWAM [15] uses a quality score to weight action imitation. However, all three fit the world model to the observations recorded after execution in all rollouts. Such training aligns imagination to observation, because its target is what the robot observed after execution and not what the world model imagined before it. In contrast, SIP fits the world model to the futures it imagined in successful rollouts and keeps the action expert frozen, which aligns imagination to action. 
+
+> 3
+
+2.4 Learning from Self-Generated Successes 
+
+Several lines of work improve a model by training it on its own samples that achieve success or high reward. This idea underlies EM-based policy search and reward-weighted regression [1, 8, 28], self-imitation learning [26], and rejection-sampling fine-tuning of language models [9, 14]. Recent WAMs [24, 42] are trained on futures that they generate themselves, but they select these futures with a verifier or by their compatibility with recorded actions and never execute them. EVA [33] aims at executable futures, but its reward checks the feasibility of the decoded actions rather than task completion and is prone to reward hacking. SIP instead executes the actions that the frozen action expert decodes from its imagined futures and selects the futures imagined in successful rollouts. 
+
+# 3 Method 
+
+3.1 Imagination-Conditioned Policies 
+
+We consider IDM-based World Action Models [18, 38], which decode action from an imagined future as shown in Figure 3(a). The policy context 𝑐 𝑡 at decision step 𝑡 comprises the observations, robot state, and task instruction. At post-training round 𝑘 the world model imagines a future 
+
+𝐹 𝑡 ∼ 𝑝 𝜓 𝑘 (𝐹 | 𝑐 𝑡 ) . (1) The representation pathway Φ0 maps the policy context and the imagined future to a representation, and the inverse dynamics action expert decodes it into an action chunk 
+
+a𝑡 ∼ 𝜋 IDM  
+
+> 𝜃 0
+
+(a | 𝑐 𝑡 , Φ0 (𝑐 𝑡 , 𝐹 𝑡 )) . (2) SIP updates only the world model and keeps the representation pathway Φ0 and the action-expert parameters 
+
+𝜃 0 frozen. The parameters 𝜓 𝑘 belong to LoRA adapters [17] that are active only during future generation, and the world-model backbone computes Φ0 with the adapters disabled. Marginalizing over the imagined future gives the deployed policy 
+
+𝜋 𝑘 (a | 𝑐 ) =
+
+∫
+
+𝜋 IDM  
+
+> 𝜃 0
+
+(a | 𝑐, Φ0 (𝑐, 𝐹 )) 𝑝 𝜓 𝑘 (𝐹 | 𝑐 ) d𝐹. (3) Equation (3) shows that the world model affects the policy only through the imagined future, so SIP changes the policy only by changing this future. The robot executes the first ℎ actions of each chunk before the policy is queried again. Executing 𝜋 𝑘 in this way produces a rollout 
+
+𝜏 (𝑘 ) 
+
+> 𝑖
+
+=
+
+
+
+𝑐 (𝑘 ) 
+
+> 𝑖, 0: 𝑇 (𝑘 )
+> 𝑖
+
+, 𝐹 (𝑘 )  
+
+> 𝑖, 0: 𝑇 (𝑘 )
+> 𝑖 −1
+
+, a(𝑘 )  
+
+> 𝑖, 0: 𝑇 (𝑘 )
+> 𝑖 −1
+
+
+
+, (4) where 𝑇 (𝑘 ) 
+
+> 𝑖
+
+is the number of decision steps, 𝑐 (𝑘 ) 
+
+> 𝑖,𝑇 (𝑘 )
+> 𝑖
+
+is the terminal context, and 𝑦 (𝑘 ) 
+
+> 𝑖
+
+∈ { 0, 1} is the binary success label of the rollout. The world model imagines each 𝐹 (𝑘 ) 
+
+> 𝑖,𝑡
+
+before execution, and the action expert decodes a(𝑘 ) 
+
+> 𝑖,𝑡
+
+from it. The observations recorded after execution appear only in the later contexts. Figure 1 shows that an imagined future can differ from the observation recorded after execution in a successful rollout. At round 𝑘 SIP collects the rollout set 
+
+R𝑘 =
+
+n 
+
+𝜏 (𝑘 ) 
+
+> 𝑖
+
+, 𝑦 (𝑘 )
+
+> 𝑖
+
+o 𝑁 𝑘  
+
+> 𝑖 =1
+
+, (5) where 𝑁 𝑘 is the number of collected rollouts. SIP uses the policy contexts in R𝑘 as conditioning inputs, the imagined futures as training targets, and the success labels to select these targets. The recorded observations are not training targets, because fitting them would align imagination to observation. 
+
+4(a) Closed-Loop Execution of the World Action Model Frozen Updated     
+
+> Observation
+> World Model
+> LoRA Imagined Future
+> Representation Action Expert Action Chunk
+> Success Label
+> Next Decision
+> (b) Iterative Post-Training of the World Action Model
+> Rollouts of Success-Conditioned Supervision
+> Imagined Futures
+> Self-Imagination Flow Matching
+> LoRA
+> Aligns Imagination to Action Next Round with
+
+Figure 3. Overview of Self-Imagination Post-Training (SIP). (a) The world model 𝑝 𝜓 𝑘 imagines a future 𝐹 𝑡 from the policy context 𝑐 𝑡 at round 𝑘 . The frozen action expert 𝜋 IDM  
+
+> 𝜃 0
+
+decodes an action chunk a𝑡 from the representation 
+
+Φ0 (𝑐 𝑡 , 𝐹 𝑡 ). Both modules sample from fresh noise 𝜖 V and 𝜖 A at every decision. The robot executes the actions and the loop repeats until the rollout ends with a binary success label 𝑦 . (b) Success-conditioned supervision selects the futures imagined in successful rollouts as training targets, and self-imagination flow matching fits the world model to them with its native flow-matching objective. This update aligns imagination to action, and the updated world model forms the next policy 𝜋 𝑘 +1 with the frozen action expert. 
+
+We measure the executability of an imagined future 𝐹 at a context 𝑐 by the probability that the rollout succeeds 
+
+𝑠 𝑘 (𝑐, 𝐹 ) = P(𝑦 = 1 | 𝑐, 𝐹 ) , (6) where the action expert decodes 𝐹 at 𝑐 and all later decisions follow 𝜋 𝑘 . The policy 𝜋 𝑘 succeeds from 
+
+𝑐 with probability E𝐹 ∼ 𝑝 𝜓 𝑘 (· | 𝑐 ) [𝑠 𝑘 (𝑐, 𝐹 )] . Aligning imagination to action therefore means shifting the probability mass of the world model at 𝑐 toward futures with high 𝑠 𝑘 . The action expert is frozen, so 𝑠 𝑘 
+
+measures what this action expert can execute. 
+
+3.2 Success-Conditioned Supervision 
+
+Success-conditioned supervision uses the binary success label of a rollout to select the futures imagined in it as training targets. Let 𝑔 ∈ { 1, . . . , 𝐺 } index the 𝐺 training tasks. The distribution of a rollout 𝜏 with 𝑇 
+
+decision steps on task 𝑔 under the parameters 𝜓 factorizes as 
+
+P𝜓 (𝜏 | 𝑔 ) = 𝜌 𝑔 (𝑐 0) 
+
+> 𝑇 −1
+
+Ö
+
+> 𝑡 =0
+
+h
+
+𝑝 𝜓 (𝐹 𝑡 | 𝑐 𝑡 )· 𝜋 IDM  
+
+> 𝜃 0
+
+(a𝑡 | 𝑐 𝑡 , Φ0 (𝑐 𝑡 , 𝐹 𝑡 )) · T ( 𝑐 𝑡 +1 | 𝑐 𝑡 , Exec ℎ (a𝑡 )) 
+
+i
+
+,
+
+(7) where 𝜌 𝑔 denotes the initial-context distribution of task 𝑔 , T denotes the environment transition, and Exec ℎ (a𝑡 ) denotes the first ℎ actions of the chunk that the robot executes. Only the factor 𝑝 𝜓 (𝐹 𝑡 | 𝑐 𝑡 )
+
+depends on 𝜓 , so the rollout score is 
+
+∇𝜓 log P𝜓 (𝜏 | 𝑔 ) = 
+
+> 𝑇 −1
+
+∑︁ 
+
+> 𝑡 =0
+
+∇𝜓 log 𝑝 𝜓 (𝐹 𝑡 | 𝑐 𝑡 ). (8) The score contains only the imagined futures, and the recorded observations appear only in the later contexts 𝑐 𝑡 +1.
+
+5Let 𝑦 (𝜏 ) ∈ { 0, 1} denote the binary success label of rollout 𝜏 , and let 𝐽 𝑔 (𝜓 ) = P𝜓 (𝑦 = 1 | 𝑔 ) denote the success probability of task 𝑔 . We assume 𝐽 𝑔 (𝜓 ) > 0 for every training task and consider the task-balanced objective 
+
+𝐽 bal (𝜓 ) = 1
+
+𝐺 
+
+> 𝐺
+
+∑︁ 
+
+> 𝑔 =1
+
+log 𝐽 𝑔 (𝜓 ). (9) Maximizing the mean log-success places more emphasis on tasks with low success rates than maximizing the mean success probability. The success-conditioned rollout distribution of task 𝑔 is 
+
+𝑞 𝜓,𝑔 (𝜏 ) = P𝜓 (𝜏 | 𝑔, 𝑦 = 1) = P𝜓 (𝜏 | 𝑔 ) 𝑦 (𝜏 )
+
+𝐽 𝑔 (𝜓 ) . (10) Combining Eqs. (8) and (10) gives the success-weighted score identity [8, 28] 
+
+∇𝜓 log 𝐽 𝑔 (𝜓 ) = E𝜏 ∼𝑞 𝜓,𝑔 
+
+h 𝑇 −1∑︁ 
+
+> 𝑡 =0
+
+∇𝜓 log 𝑝 𝜓 (𝐹 𝑡 | 𝑐 𝑡 )
+
+i
+
+. (11) The right-hand side of Eq. (11) is the gradient of the expected log-likelihood of the futures imagined in successful rollouts with 𝑞 𝜓,𝑔 held fixed. Therefore, the success probability increases locally along the direction that raises the likelihood of these futures. SIP uses these futures as the training targets of the world model, which aligns imagination to action. Let R𝑘,𝑔 = {( 𝜏 (𝑘 ) 
+
+> 𝑔,𝑖
+
+, 𝑦 (𝑘 ) 
+
+> 𝑔,𝑖
+
+)} 𝑁 𝑘,𝑔  
+
+> 𝑖 =1
+
+denote the rollouts collected for task 𝑔 at post-training round 𝑘 . SIP collects one rollout of 𝜋 𝑘 from each independently sampled initial context with fresh noise for future and action generation. The successful rollouts among them are samples from 𝑞 𝜓 𝑘 ,𝑔 . We denote the successful rollouts of task 𝑔 and their number by 
+
+S𝑘,𝑔 =
+
+n
+
+𝑖 | 𝑦 (𝑘 ) 
+
+> 𝑔,𝑖
+
+= 1
+
+o
+
+, 𝐾 𝑘,𝑔 = S𝑘,𝑔 . (12) The empirical version of 𝑞 𝜓 𝑘 ,𝑔 gives each successful rollout the same weight 1 /𝐾 𝑘,𝑔 . SIP averages over the tasks that have at least one successful rollout, and 𝐺 + 
+
+> 𝑘
+
+denotes the number of these tasks. The score sum in Eq. (11) contains one term for every decision step, so longer rollouts contribute more terms. One success label describes one rollout, so SIP gives every successful rollout of a task the same total weight and splits this weight evenly over its 𝑇 (𝑘 ) 
+
+> 𝑔,𝑖
+
+decision steps. The resulting supervision weight of decision step 𝑡 is 
+
+𝜔 (𝑘 ) 
+
+> 𝑔,𝑖,𝑡
+
+=
+
+
+
+1
+
+𝐺 + 
+
+> 𝑘
+
+𝐾 𝑘,𝑔 𝑇 (𝑘 )
+
+> 𝑔,𝑖
+
+, 𝑖 ∈ S 𝑘,𝑔 ,
+
+0, otherwise .
+
+(13) These weights define the empirical supervision measure b𝑞 𝑘 over the collected policy contexts and imagined futures through 
+
+E(𝑐,𝐹 )∼ b𝑞 𝑘 [ℓ(𝑐, 𝐹 )] =
+
+> 𝐺
+
+∑︁ 
+
+> 𝑔 =1
+> 𝑁 𝑘,𝑔
+
+∑︁   
+
+> 𝑖 =1
+> 𝑇 (𝑘 )
+> 𝑔,𝑖 −1
+
+∑︁ 
+
+> 𝑡 =0
+
+𝜔 (𝑘 )
+
+> 𝑔,𝑖,𝑡
+
+· ℓ
+
+
+
+𝑐 (𝑘 ) 
+
+> 𝑔,𝑖,𝑡
+
+, 𝐹 (𝑘 )
+
+> 𝑔,𝑖,𝑡
+
+ (14) for any per-decision world-model loss ℓ.The success label is used only to select and weight the imagined futures, so it acts as feedback on these futures alone. SIP needs one binary label per rollout and learns no value function or critic. 
+
+63.3 Self-Imagination Flow Matching 
+
+Self-imagination flow matching fits the world model to b𝑞 𝑘 with its native flow-matching objective [22, 25]. This objective serves as the per-decision loss ℓ in Eq. (14). SIP adds noise only to the imagined future latent frames 𝐹 and keeps the observation latents clean as conditioning inputs. For each (𝑐, 𝐹 ) ∼ b𝑞 𝑘 it samples a noise level 𝜎 ∼ 𝑝 FM (𝜎 ) and Gaussian noise 𝜖 ∼ N ( 0, 𝐼 ), and 𝜖 is independent of the noise that generated 𝐹 during rollout collection. It follows the linear flow path of world-model pretraining and forms 
+
+𝐹 𝜎 = (1 − 𝜎 )𝐹 + 𝜎𝜖 with target velocity 𝜖 − 𝐹 . The per-decision loss is 
+
+ℓFM (𝜓, 𝑐, 𝐹 ) = E𝑤 (𝜎 )∥ 𝑣 𝜓 (𝐹 𝜎 , 𝜎 | 𝑐 ) − ( 𝜖 − 𝐹 )∥ 2, (15) where the expectation is over 𝜎 and 𝜖 , and 𝑝 FM and the weighting 𝑤 are inherited from world-model pretraining. Substituting Eq. (15) into Eq. (14) gives 
+
+LSIP (𝜓 ) = E(𝑐,𝐹 )∼ b𝑞 𝑘 [ℓFM (𝜓, 𝑐, 𝐹 )] . (16) Equation (11) identifies the training targets, and Eq. (16) is the objective that SIP optimizes. This objective replaces the log-likelihood in Eq. (11) with the flow-matching loss of world-model pretraining and gives every successful rollout of a task equal weight. The world model generated the targets 𝐹 itself during rollout collection, so fitting them introduces no external visual targets and shifts its probability mass toward the futures imagined in successful rollouts. The adapters are initialized to produce zero residual, so 𝜋 0 is the pretrained WAM. Each round starts from 
+
+𝜓 𝑘 , keeps its targets fixed, and takes a fixed number of optimization steps on Eq. (16) to obtain 𝜓 𝑘 +1.The updated world model defines the next policy 𝜋 𝑘 +1 through Eq. (3), and the rollouts of 𝜋 𝑘 +1 form 
+
+R𝑘 +1. The action expert and the representation pathway stay frozen across rounds, so every round aligns imagination to the same action expert. At inference SIP runs the original WAM with the updated adapters and adds no success classifier or candidate ranking. 
+
+3.4 Why SIP Aligns Imagination to Action 
+
+We now quantify the gain from fitting the futures imagined in successful rollouts and show that it comes from reweighting the world model’s own imagination by executability. We consider a single policy context 
+
+𝑐 at round 𝑘 and set aside the task and rollout normalization of b𝑞 𝑘 . Only the distribution of imagined futures at 𝑐 changes, and all later decisions still follow 𝜋 𝑘 . Let ¯ 𝑠 𝑘 (𝑐 ) = E𝐹 ∼ 𝑝 𝜓 𝑘 (· | 𝑐 ) [𝑠 𝑘 (𝑐, 𝐹 )] > 0 denote the expected executability at 𝑐 , where 𝑠 𝑘 is defined in Eq. (6). The futures imagined at 𝑐 in successful rollouts follow 𝑞 + 
+
+> 𝑘
+
+(𝐹 | 𝑐 ) = 𝑝 𝜓 𝑘 (𝐹 | 𝑐 ) 𝑠 𝑘 (𝑐, 𝐹 )/ ¯𝑠 𝑘 (𝑐 ). This target is the current distribution of imagined futures reweighted by executability. Fitting it therefore shifts probability mass toward futures with high 𝑠 𝑘 ,which aligns imagination to action as defined in Sec. 3.1. When the world model fits 𝑞 + 
+
+> 𝑘
+
+(· | 𝑐 ) exactly, the expected executability at 𝑐 changes by 
+
+E𝑞 + 
+
+> 𝑘
+
+[𝑠 𝑘 ] − ¯𝑠 𝑘 (𝑐 ) = E𝑝 𝜓 𝑘 
+
+𝑠 2
+
+> 𝑘
+
+
+
+¯𝑠 𝑘 (𝑐 ) − ¯𝑠 𝑘 (𝑐 )
+
+= Var 𝑝 𝜓 𝑘 [𝑠 𝑘 ]
+
+¯𝑠 𝑘 (𝑐 ) ≥ 0,
+
+(17) where the expectations and variance are over 𝐹 given 𝑐 . The gain is the variance of executability among the futures imagined at 𝑐 divided by its mean, so it is positive whenever these futures differ in executability. This gain exists because the target contains only futures that the world model imagined and weights each by its executability. Recorded observations are not samples of 𝑝 𝜓 𝑘 , so a target built from them is not such a reweighting. Fitting it makes the imagined futures similar to the recordings but does not tell the world model whether the action expert can execute them, which is the supervision mismatch. 
+
+> 7
+
+Table 1. Success rates (%) on LIBERO and LIBERO-Plus. SIP post-trains each model on LIBERO only, so the LIBERO-Plus results are zero-shot. LIBERO-Plus Total is computed over all 10,030 variants, and bold marks the better result of each pair. LIBERO LIBERO-Plus Method Spatial Object Goal Long Average Camera Robot Language Light Background Noise Layout Total FastWAM-IDM [38] 98.0 99.2 99.0 98.4 98.65 54.10 79.81 94.80 86.16 65.52 69.77 83.02 76.08 + SIP 98.8 99.6 100.0 98.6 99.25 60.10 83.94 94.34 96.41 68.22 75.64 84.00 80.15                                                     
+
+> EasyWAM [11] 98.8 99.6 99.0 97.2 98.65 52.35 77.48 95.32 92.38 62.55 67.58 82.43 75.47 + SIP 99.0 100.0 99.0 99.4 99.35 65.04 80.71 94.66 96.06 69.14 76.20 84.20 80.67
+> GlanceWAM [32] 98.4 100.0 98.2 98.0 98.65 71.98 80.65 84.19 87.57 62.55 69.89 83.80 77.42 + SIP 99.4 100.0 98.4 99.4 99.30 70.98 80.77 81.26 88.88 57.90 82.14 84.00 78.46
+
+# 4 Experiments 
+
+Our experiments answer the following research questions (RQs): 
+
+RQ1. Does SIP improve the task success of several IDM-based WAMs? 
+
+RQ2. Does this improvement generalize to unseen perturbations? 
+
+RQ3. Does SIP improve task success on a real robot in standard and perturbed settings? 
+
+RQ4. Should the world model fit its imagined futures or the recorded observations used by rollout-based training? 
+
+RQ5. Should SIP update the world model, the action expert, or both? 
+
+RQ6. Does selecting successful rollouts improve over using all rollouts? 
+
+4.1 Experimental Setup 
+
+Benchmarks. We evaluate SIP on LIBERO [23], LIBERO-Plus [12], RoboTwin 2.0 [5], and a real robot. LIBERO measures in-distribution success on the 50 standard initial states of each of its 40 tasks. LIBERO-Plus measures zero-shot robustness on 10,030 unseen variants of these tasks under seven perturbation types. RoboTwin 2.0 contains 50 bimanual tasks and evaluates each task on 100 scenes in a clean setting and on 100 scenes in a randomized setting. 
+
+Base models. We apply SIP to released IDM-based WAMs and use their checkpoints as the initial policies 𝜋 0. LIBERO experiments use FastWAM-IDM [38], EasyWAM [11], and GlanceWAM [32], and RoboTwin 2.0 experiments use OpenWAM [34], FlowWAM [6], Long-WAM [19], and InternW0 [4]. SIP uses the same hyperparameters for all models within a benchmark. The sampler and the number of actions executed per chunk follow the released configuration of each model. Each experiment runs on four NVIDIA RTX PRO 6000 GPUs. 
+
+Rollout collection. SIP post-trains one policy on all tasks of a simulation benchmark for 12 rounds. Each LIBERO round deploys the policy once from each of 128 sampled initial states per task. Each RoboTwin 2.0 round deploys the policy once in 50 clean and 50 randomized training scenes of every task and therefore collects 5,000 rollouts. The evaluation scenes use unseen textures and instructions. For InternW0 all 100 training scenes of each task are clean, so its results in the randomized setting are zero-shot. 
+
+Evaluation. We report the task success rate of the deployed policy after the final round. Simulation evaluation uses the same initial states and the same noise seed for all rounds and methods, whereas post-training rollouts sample fresh noise in every round. 
+
+4.2 Policy Improvement 
+
+Aligning imagination to action improves every base model. Tables 1 and 2 answer RQ1 and show that SIP raises the average success rate of all seven base models on LIBERO and RoboTwin 2.0. SIP changes only what the world model imagines, since it adds no demonstrations and keeps the action expert frozen. Therefore, the improvement comes from more executable imagination, and SIP narrows the gap between imagination and action. Furthermore, SIP uses the same hyperparameters for all models within a 
+
+8Table 2. Success rates (%) on RoboTwin 2.0. SIP collects rollouts in both settings for the first three models and only clean rollouts for InternW0, so the randomized results of InternW0 are zero-shot. Each setting is evaluated on 100 scenes for each of the 50 tasks, and bold marks the better result of each pair. Method Clean Randomized Average                         
+
+> Clean and randomized rollouts
+> FlowWAM [6] 91.88 91.70 91.79 + SIP 93.72 93.30 93.51
+> OpenWAM [34] 88.46 88.86 88.66 + SIP 89.86 89.58 89.72
+> Long-WAM [19] 94.70 93.92 94.31 + SIP 95.12 94.58 94.85
+> Clean rollouts only
+> InternW0 [4] 84.68 66.72 75.70 + SIP 85.76 67.82 76.79
+
+benchmark, which indicates that the improvement transfers across IDM-based WAMs. These results show that aligning imagination to action raises task success. 
+
+4.3 Generalization 
+
+Alignment to action generalizes to unseen perturbations. Table 1 answers RQ2 and shows that SIP consistently improves the LIBERO-Plus total of all three base models, even though post-training uses only the standard LIBERO tasks. Notably, all three base models improve under sensor noise and lighting changes, which change only the appearance of the scene. Furthermore, Table 2 shows that InternW0 improves in the randomized setting of RoboTwin 2.0 when SIP collects only clean rollouts. This generalization depends on the training target. Table 3(a) shows that fitting the recorded observations instead of the imagined futures lowers the LIBERO-Plus success rate. These results demonstrate that aligning imagination to action generalizes beyond the conditions covered by the post-training rollouts. 
+
+4.4 Real-World Evaluation 
+
+Setup. Real-world experiments use a dual-arm AgileX PiPER platform with the four tasks shown in Figure 4. All policies are fine-tuned on 100 demonstrations of each task, and SIP then post-trains Long-WAM and FastWAM-IDM for one round of 20 rollouts per task. An operator assigns one binary success label to each rollout and provides no other supervision. We evaluate each policy with 20 trials per task in the standard setting and under object perturbations, dynamic colored lighting, and out-of-distribution placements. These three perturbed conditions never appear in the demonstrations or the post-training rollouts. 
+
+Alignment to action transfers to a real robot. Figure 5 answers RQ3 and shows that SIP improves the average success rate of both base models in the standard setting and under all three perturbed conditions. FastWAM-IDM never succeeds on Nest Dolls and Scrub Cup, so these two tasks provide no successful rollouts for SIP and remain unsolved. The improvement under the perturbed conditions is similar to that in the standard setting, which matches the generalization observed in simulation. Figure 6 shows one Fold Towel trial in which Long-WAM imagines a misaligned fold and fails, whereas Long-WAM with SIP imagines an aligned fold and succeeds. SIP needs only one round of 20 rollouts per task and one success label per rollout, which makes it practical on a real robot. These results show that aligning imagination to action is also effective on a real robot. 
+
+4.5 Ablations and Analysis 
+
+Imagined futures are a better training target than recorded observations. Table 3(a) answers RQ4 
+
+and shows that fitting the recorded observations lowers the LIBERO-Plus success rate from 76.08% to 
+
+> 9
+
+Table 3. Ablation of SIP on FastWAM-IDM. (a) Both variants train for one round on the same rollouts. Recorded observations are the training target of rollout-based training. (b) All variants train for 12 rounds. (c) The base model samples at a lower temperature 𝑇 without training, and both columns report LIBERO-Plus success rates. Both modules refers to the world model and the action expert. Div. is the mean pairwise latent distance between eight futures imagined for the same context relative to the base model, and 𝑇 ∗ gives the same Div. as SIP. Label Div. LIBERO-Plus LIBERO Base model – 1.00 76.08 98.65 
+
+(a) Training target of the world model 
+
+Recorded observations ✓ 1.10 68.49 98.25 Imagined futures ✓ 0.87 77.32 98.90 
+
+(b) Updated module and success label 
+
+Action expert ✓ 1.00 75.73 98.80 Both modules × 0.31 78.39 98.50 Both modules ✓ 0.34 79.83 98.70 World model × 0.32 78.99 98.40 World model ✓ 0.34 80.15 99.25 
+
+(c) Sampling temperature without training 
+
+World model Both modules 
+
+𝑇 = 0.9 – 0.93 75.45 75.85 
+
+𝑇 = 0.8 – 0.87 75.92 76.08 
+
+𝑇 = 0.7 – 0.80 75.79 76.05 
+
+𝑇 = 0.6 – 0.72 76.15 76.42 
+
+𝑇 = 0.5 – 0.64 75.96 76.01 
+
+𝑇 ∗ = 0.14 – 0.34 65.78 65.89 Real-World Setup                     
+
+> AgileX PiPER
+> Real-World Tasks
+> Nest Dolls
+> Start Grasp Insert Carry Nest Done
+> Fold Towel
+> Start Grasp Fold Regrasp Refold Done
+> Sweep Trash
+> Start Grasp Sweep Sweep in Sweep Done
+> Scrub Cup
+> Start Lift Grasp Scrub Put back Place
+
+Figure 4. Real-world setup and tasks on the AgileX PiPER platform. The four tasks are nesting dolls, folding a towel, sweeping trash, and scrubbing a cup, and each task is shown from start to completion. 
+
+68.49%, whereas fitting the imagined futures of the same rollouts raises it to 77.32%. The two variants differ only in the training target, so this result supports the supervision mismatch. 
+
+Updating the world model alone is sufficient. Table 3(b) answers RQ5 and shows that training only the action expert does not improve the LIBERO-Plus success rate of the base model, and that updating both modules performs on par with updating the world model alone. Therefore, the improvement comes from the world model, which supports keeping the action expert frozen. 
+
+Success feedback further improves post-training. Table 3(b) also answers RQ6 and shows that fitting the futures imagined in all rollouts raises the LIBERO-Plus success rate from 76.08% to 78.99%, and that selecting the successful rollouts raises it further to 80.15%. The same holds when both modules are updated. The variants with and without the success label both reduce the diversity of the imagined futures to about one third of the base model, so the label raises task success without reducing diversity further. 
+
+A lower sampling temperature does not reproduce SIP. SIP fits the world model to its own samples, and Table 3 shows that this reduces the diversity of the imagined futures to 0.87 of the base model after one round and to 0.34 after 12 rounds. A lower sampling temperature reduces this diversity without 
+
+10 π0 π0.5 Long-WAM FastWAM-IDM + SIP (Ours)              
+
+> Standard
+> 0% 25% 50% 75% 100%
+> Success Rate (%)
+> 0 0
+> Nest Dolls Fold Towel Sweep Trash
+> 0 0
+> Scrub Cup Average
+> Object Perturbations
+> 0% 25% 50% 75% 100% 00 0
+> Nest Dolls Fold Towel Sweep Trash
+> 0 0
+> Scrub Cup Average
+> Dynamic Colored Lighting
+> 0% 25% 50% 75% 100%
+> Success Rate (%)
+> 0 0
+> Nest Dolls Fold Towel Sweep Trash
+> 0 0
+> Scrub Cup Average
+> Out-of-Distribution Placements
+> 0% 25% 50% 75% 100% 0 0
+> Nest Dolls Fold Towel Sweep Trash
+> 0 0
+> Scrub Cup Average
+
+Figure 5. Real-world success rates on the AgileX PiPER platform. We report Long-WAM and FastWAM-IDM before and after SIP with 𝜋 0 [3] and 𝜋 0.5 [29] in the standard setting and under object perturbations, dynamic colored lighting, and out-of-distribution placements. Fold Towel 
+
+≠ 
+
+> Long-WAM + SIP (Ours)
+
+Figure 6. Imagined futures before and after SIP on the real robot. The two rows show the futures that Long-WAM imagines for Fold Towel from the same initial scene. Long-WAM imagines a misaligned fold and the rollout fails. Long-WAM with SIP imagines an aligned fold and the rollout succeeds. 
+
+training, so we test whether lower diversity alone explains the improvement of SIP. A temperature of 0.8 matches the diversity of one round of SIP and reaches 75.92%, whereas this round of SIP reaches 77.32%. Matching the diversity of the final SIP model at 𝑇 ∗ = 0.14 lowers the LIBERO-Plus success rate to 65.78%. Therefore, SIP improves task success by changing which futures the world model imagines and not by reducing their diversity. 
+
+# 5 Conclusion 
+
+We identified a supervision mismatch in IDM-based World Action Models, in which the world model is supervised for alignment to observation while task success depends on alignment to action. To address this mismatch, we proposed SIP, which aligns imagination to action by supervising the world model with the futures it imagined in successful rollouts while the action expert stays frozen. It improves seven base models on LIBERO and RoboTwin 2.0, generalizes to unseen perturbations, and transfers to a real robot. These results suggest that a World Action Model should imagine futures that are not only similar to recorded observations but also executable by its action expert. We hope that aligning imagination to action offers World Action Models a general way to improve from their own deployment. 
+
+11 References 
+
+[1] Abbas Abdolmaleki, Jost Tobias Springenberg, Yuval Tassa, Remi Munos, Nicolas Heess, and Martin Riedmiller. Maximum a posteriori policy optimisation. arXiv preprint arXiv:1806.06920 , 2018. [2] Hongzhe Bi, Hengkai Tan, Shenghao Xie, Zeyuan Wang, Shuhe Huang, Haitian Liu, Ruowen Zhao, Yao Feng, Chendong Xiang, Yinze Rong, et al. Motus: A unified latent action world model. In 
+
+Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition , pages 35101–35113, 2026. [3] Kevin Black, Noah Brown, Danny Driess, Adnan Esmail, Michael Equi, Chelsea Finn, Niccolo Fusai, Lachy Groom, Karol Hausman, Brian Ichter, et al. 𝜋 0: A vision-language-action flow model for general robot control. arXiv preprint arXiv:2410.24164 , 2024. [4] Jisong Cai, Yao Mu, Ganlin Yang, Zhe Cao, Zhangzheng Tu, Xing Gao, Kailin Li, Xinyu Zhan, Lixin Yang, Yangkun Zhu, et al. Internw0: A foundational physical world model for efficient real-world interactions. arXiv preprint arXiv:2609.27656 , 2026. [5] Tianxing Chen, Zanxin Chen, Baijun Chen, Zijian Cai, Yibin Liu, Zixuan Li, Qiwei Liang, Xianliang Lin, Yiheng Ge, Zhenyu Gu, et al. Robotwin 2.0: A scalable data generator and benchmark with strong domain randomization for robust bimanual robotic manipulation. arXiv preprint arXiv:2506.18088 ,2025. [6] Yixiang Chen, Peiyan Li, Yuan Xu, Qisen Ma, Jiabing Yang, Kai Wang, Jianhua Yang, Dong An, He Guan, Gaoteng Liu, et al. Flowwam: Optical flow as a unified action representation for world action models. arXiv preprint arXiv:2607.13017 , 2026. [7] Zengjue Chen, Peidong Liu, Jiawei Li, and Qi Wang. Hawmpo: Hallucination-aware world model-based policy optimization for generalist robot policy. arXiv preprint arXiv:2609.09941 , 2026. [8] Peter Dayan and Geoffrey E Hinton. Using expectation-maximization for reinforcement learning. 
+
+Neural Computation , 9(2):271–278, 1997. [9] Hanze Dong, Wei Xiong, Deepanshu Goyal, Yihan Zhang, Winnie Chow, Rui Pan, Shizhe Diao, Jipeng Zhang, Kashun Shum, and Tong Zhang. Raft: Reward ranked finetuning for generative foundation model alignment. arXiv preprint arXiv:2304.06767 , 2023. [10] Yilun Du, Sherry Yang, Bo Dai, Hanjun Dai, Ofir Nachum, Josh Tenenbaum, Dale Schuurmans, and Pieter Abbeel. Learning universal policies via text-guided video generation. Advances in neural information processing systems , 36:9156–9172, 2023. [11] EasyWAM Team. EasyWAM: A unified and efficient framework for training and evaluating world action models. https://github.com/OpenMOSS/EasyWAM , 2026. [12] Senyu Fei, Siyin Wang, Junhao Shi, Zihao Dai, Jikun Cai, Pengfang Qian, Li Ji, Xinzhe He, Shiduo Zhang, Zhaoye Fei, et al. Libero-plus: In-depth robustness analysis of vision-language-action models. 
+
+arXiv preprint arXiv:2510.13626 , 2025. [13] Zirui Ge, Pengxiang Ding, Baohua Yin, Qishen Wang, Zhiyong Xie, Yemin Wang, Jinbo Wang, Hengtao Li, Runze Suo, Wenxuan Song, et al. Vampo: Policy optimization for improving visual dynamics in video action models. arXiv preprint arXiv:2603.19370 , 2026. [14] Caglar Gulcehre, Tom Le Paine, Srivatsan Srinivasan, Ksenia Konyushkova, Lotte Weerts, Abhishek Sharma, Aditya Siddhant, Alex Ahern, Miaosen Wang, Chenjie Gu, et al. Reinforced self-training (rest) for language modeling. arXiv preprint arXiv:2308.08998 , 2023. 
+
+> 12
+
+[15] Wenxuan Guo, Yingping Liang, Zhaoguo Wang, Ziyuan Li, Angyuan Ma, Zhenyu Wu, Chengkun Wang, Bingyao Yu, Ze Chen, Borui Zhang, et al. Loopwam: Closed-loop generalist policy improvement from deployment rollouts. arXiv preprint arXiv:2610.18873 , 2026. [16] Yanjiang Guo, Haodong Yan, Zhide Zhong, Zhongru Zhang, Qingyuan Yang, Qingzhou Lu, Xiaoyu Chen, Yen-Jen Wang, Shuying Deng, Chenghan Yang, et al. Video prediction policy 2: Predict better, act better. arXiv preprint arXiv:2610.10270 , 2026. [17] Edward J Hu, Yelong Shen, Phillip Wallis, Zeyuan Allen-Zhu, Yuanzhi Li, Shean Wang, Lu Wang, and Weizhu Chen. Lora: Low-rank adaptation of large language models. arXiv preprint arXiv:2106.09685 , 2021. [18] Yucheng Hu, Yanjiang Guo, Pengchao Wang, Xiaoyu Chen, Yen-Jen Wang, Jianke Zhang, Koushil Sreenath, Chaochao Lu, and Jianyu Chen. Video prediction policy: A generalist robot policy with predictive visual representations. arXiv preprint arXiv:2412.14803 , 2024. [19] Wei Huang, Bohan Zhang, Chenzhi Liu, Isabella Liu, Shuai Yang, Weian Mao, Luozhou Wang, Yicheng Xiao, Weifeng Lin, Qixin Hu, et al. Long-wam: Scaling the context of world-action models. 
+
+arXiv preprint arXiv:2610.10528 , 2026. [20] Moo Jin Kim, Yihuai Gao, Tsung-Yi Lin, Yen-Chen Lin, Yunhao Ge, Grace Lam, Percy Liang, Shuran Song, Ming-Yu Liu, Chelsea Finn, et al. Cosmos policy: Fine-tuning video models for visuomotor control and planning. arXiv preprint arXiv:2601.16163 , 2026. [21] Lin Li, Qihang Zhang, Yiming Luo, Shuai Yang, Ruilin Wang, Fei Han, Mingrui Yu, Zelin Gao, Nan Xue, Xing Zhu, et al. Causal world modeling for robot control. arXiv preprint arXiv:2601.21998 ,2026. [22] Yaron Lipman, Ricky TQ Chen, Heli Ben-Hamu, Maximilian Nickel, and Matt Le. Flow matching for generative modeling. arXiv preprint arXiv:2210.02747 , 2022. [23] Bo Liu, Yifeng Zhu, Chongkai Gao, Yihao Feng, Qiang Liu, Yuke Zhu, and Peter Stone. Libero: Benchmarking knowledge transfer for lifelong robot learning. Advances in Neural Information Processing Systems , 36:44776–44791, 2023. [24] Renhang Liu, Wenzhi Zhao, Zhuo Yang, Liliang Chen, Pengfei Zhou, Shengcong Chen, Guanghui Ren, Youlun Peng, Rongjun Jin, Nan Wang, et al. Ge-act 2.0: Pretraining and scaling a world-action model for robotic manipulation. arXiv preprint arXiv:2609.05588 , 2026. [25] Xingchao Liu, Chengyue Gong, and Qiang Liu. Flow straight and fast: Learning to generate and transfer data with rectified flow. arXiv preprint arXiv:2209.03003 , 2022. [26] Junhyuk Oh, Yijie Guo, Satinder Singh, and Honglak Lee. Self-imitation learning. In International conference on machine learning , pages 3878–3887. PMLR, 2018. [27] Quanquan Peng, Yutong Liang, Rui Yan, Nicklas Hansen, and Xiaolong Wang. Fact: Failure-aware causal training for world-action models. arXiv preprint arXiv:2608.10232 , 2026. [28] Jan Peters and Stefan Schaal. Reinforcement learning by reward-weighted regression for operational space control. In Proceedings of the 24th international conference on Machine learning , pages 745–750, 2007. [29] Physical Intelligence, Kevin Black, Noah Brown, James Darpinian, Karan Dhabalia, Danny Driess, Adnan Esmail, Michael Equi, Chelsea Finn, Niccolo Fusai, et al. 𝜋 0.5: a vision-language-action model with open-world generalization. arXiv preprint arXiv:2504.16054 , 2025. 
+
+> 13
+
+[30] Bo-Kai Ruan, Teng-Fang Hsiao, Ling Lo, and Hong-Han Shuai. Is the future compatible? diagnosing dynamic consistency in world action models. arXiv preprint arXiv:2605.07514 , 2026. [31] Kailin Wang, Haoxiang Jie, Yaoyuan Yan, Jiacheng Zhou, and Zhiyou Heng. Ev-wm: Event-verified world models for long-horizon robotic manipulation. arXiv e-prints , pages arXiv–2606, 2026. [32] Linhan Wang, Zijian An, Mingyuan Zhang, Chen Dai, Yi Xu, Can Cui, Jiayan Wang, Zichong Yang, Yinlin Chen, Lifeng Zhou, et al. Glancewam: Sparse test-time imagination for world-action models. 
+
+arXiv preprint arXiv:2608.23927 , 2026. [33] Ruixiang Wang, Qingming Liu, Yueci Deng, Guiliang Liu, Zhen Liu, and Kui Jia. Eva: Aligning video world models with executable robot actions via inverse dynamics rewards. arXiv preprint arXiv:2603.17808 , 2026. [34] Yuran Wang, Siqiao Huang, Mingleyang Li, Chenhao Zhang, Jiaqi Liang, Weiyang Jin, Yue Chen, Xuemin Chi, Donghao Zhou, Qize Yu, et al. Openwam: An open, modular exploration towards systematic world-action model pretraining. arXiv preprint arXiv:2609.07398 , 2026. [35] Ruiyan Xu, Haisheng Su, Sixu Lin, Zhaokun Yue, Chengming Hu, Xin Jin, and Guiliang Liu. R2-WAM: Repair-and-reject post-training for world action models. arXiv preprint arXiv:2610.04913 ,2026. [36] Liuhaichen Yang, Zhengyang Zhong, Hanshang Zhu, Ningwei Bai, Qichen Yin, Zhi Han, Jiarui Qin, Zhuang Jiang, Chenchao Sheng, Hanbo Ma, et al. Wam-opd: Joint video-action supervision for world action model post-training with on-policy distillation. arXiv preprint arXiv:2608.22364 , 2026. [37] Seonghyeon Ye, Yunhao Ge, Kaiyuan Zheng, Shenyuan Gao, Sihyun Yu, George Kurian, Suneel Indupuru, You Liang Tan, Chuning Zhu, Jiannan Xiang, et al. World action models are zero-shot policies. arXiv preprint arXiv:2602.15922 , 2026. [38] Tianyuan Yuan, Zibin Dong, Yicheng Liu, and Hang Zhao. Fast-wam: Do world action models need test-time future imagination? arXiv preprint arXiv:2603.16666 , 2026. [39] Chenhao Zhang, Hanyu Zhao, Hang Cheng, Tengfei Pan, and Long Zeng. Wise: World-model-guided imagination scheduling for efficient post-training of vision-language-action models. arXiv preprint arXiv:2609.03681 , 2026. [40] Zesen Zhao, Minkyoung Cho, Boyuan Zheng, Kunxiao Gao, Yulong Cao, Z Morley Mao, et al. Test-time scaling for world action models via zero-shot geometric evaluation. arXiv preprint arXiv:2607.17454 , 2026. [41] Pengfei Zhou, Shengcong Chen, Di Chen, Jiaxu Wang, Rongjun Jin, Bingwen Zhu, Yike Pan, Songen Gu, Kuanning Wang, Shufeng Nan, et al. 𝜏 0-wm: A unified video-action world model for robotic manipulation. arXiv preprint arXiv:2606.01027 , 2026. [42] Shiyang Zhou, Xionghao Wu, Wenbo Li, Shenghe Zheng, Jiyao Zhang, Songsong Yu, Yijun Yang, Jianhui Liu, Haoze Sun, Senqiao Yang, et al. Evo-wam: Evolving world action models through video-action verification. arXiv preprint arXiv:2609.38057 , 2026. 
+
+> 14
+
+## Appendix 
+
+# A Implementation and Training Details 
+
+Table 4. Base models. Future frames counts the imagined latent frames after the frame that encodes the current observation. Steps lists the denoising steps of the world model and of the action expert, and Actions lists the length of the action chunk and the number of executed actions.                                                    
+
+> Model Benchmark World model Future frames Read by the action expert Steps Actions
+> FastWAM-IDM LIBERO Wan2.2 5B 2Fully denoised future 10 / 10 32 / 10 EasyWAM LIBERO Wan2.2 5B 2Fully denoised future 10 / 10 32 / 10 GlanceWAM LIBERO SkyReels-V2 1.3B 1Fully denoised goal frame 10 / 4 8 / 8 OpenWAM RoboTwin 2.0 Wan2.2 5B 2Fully denoised future 10 / 10 32 / 32 FlowWAM RoboTwin 2.0 Wan2.2 5B 2Fully denoised RGB and flow future 25 / 50 32 / 25 Long-WAM RoboTwin 2.0 Wan2.2 5B 2Future at 𝜎 =0.94 / 10 32 / 24 InternW0 RoboTwin 2.0 Wan2.2 5B 3Last denoising pass of the plan 10 / 10 16 / 16
+
+Base models. Table 4 lists the seven base models. Each world model is a flow-matching video transformer. The transformer maps the policy context and the imagined future to a representation, and the action expert decodes the action chunk from it. This mapping is the representation pathway Φ0 of the main paper and always runs with the adapters disabled. FastWAM-IDM, EasyWAM, GlanceWAM, OpenWAM, and FlowWAM read the fully denoised imagined future. Long-WAM reads the imagined future at noise level 
+
+𝜎 = 0.9 after four denoising steps, and InternW0 reads the last denoising pass of its plan. All models keep the sampler, the number of denoising steps, and the number of executed actions of their released configuration. 
+
+Rollout data. A rollout stores the policy context and the imagined future of every decision step together with one success label. SIP stores the latents of each imagined future. For Long-WAM the world model continues the same imagination from 𝜎 = 0.9 to 𝜎 = 0 and SIP stores the result. For InternW0 SIP stores the final latents of the plan. GlanceWAM imagines one goal frame at every sixth decision, and SIP stores only these imagined goals. These stored latents are the training targets 𝐹 in Eq. (16) of the main paper. 
+
+Trainable parameters. SIP adds LoRA adapters with rank 𝑟 = 32 and 𝛼 = 32 to every transformer block of the world model, so the low-rank update is scaled by 𝛼 /𝑟 = 1. In each block the adapters cover the query, key, value, and output projections of the self-attention and of the cross-attention. They also cover the two linear layers of the feed-forward network. All other parameters stay frozen. 
+
+Table 5. Hyperparameters of SIP. Hyperparameter Value 
+
+LoRA rank 𝑟 32 LoRA scaling factor 𝛼 32 LoRA update scale 𝛼 /𝑟 1Optimizer AdamW Adam coefficients 0.9 and 0.999 Weight decay 0Learning rate 10 −4
+
+Warm-up steps 100 Learning-rate schedule Cosine decay to zero Optimization steps per round 1,200 Samples per step 64 Gradient-norm clipping 1.0 
+
+Optimization. Table 5 lists the hyperparameters, and they are the same for all models within a benchmark. Each round trains only on its own rollouts. Each training sample is one pair of a policy context and an 
+
+15 imagined future drawn from b𝑞 𝑘 in Eq. (14) of the main paper. A new round keeps the adapters of the previous round and restarts the optimizer and the learning-rate schedule. The noise levels and the loss weights follow the native flow-matching objective of each world model. SIP adds noise and computes the loss only on the future frames. The frame of the current observation stays clean. 
+
+Rollout collection. Each LIBERO round collects 5,120 rollouts with 128 rollouts per task. LIBERO specifies the regions in which the objects of each task are placed, and the benchmark fixes 50 initial states sampled from these regions for evaluation. The rollouts do not start from these 50 states. Each rollout starts from a random placement that the environment samples from the same regions at reset. LIBERO therefore evaluates in-distribution success on initial states that do not appear in the rollouts, and LIBERO-Plus measures success on variants that never appear in the rollouts. Each RoboTwin 2.0 round deploys the policy once in 100 training scenes per task. The 100 scenes of a task cover both settings with 50 clean and 50 randomized scenes, so a round collects 5,000 rollouts. Every scene uses the training textures and instructions. For InternW0 all 100 scenes per task are clean. The clean and randomized rollouts of a RoboTwin 2.0 task form one task in b𝑞 𝑘 .
+
+Evaluation. LIBERO evaluation uses step limits of 400 for the Spatial, Object, and Goal suites and 700 for the Long suite. LIBERO-Plus evaluation uses its step limits of 220, 280, 300, and 520 for the four suites. RoboTwin 2.0 evaluation follows the official evaluation script with the step limit of each task. Every evaluation uses the fixed noise seed of the released evaluation of each model. 
+
+# B Ablation Details 
+
+This section defines the rows of Table 3 of the main paper. All rows use FastWAM-IDM and are evaluated on all 10,030 LIBERO-Plus variants and on 2,000 LIBERO episodes with the fixed noise seed of the released evaluation. The base model is the released checkpoint without post-training. 
+
+Imagined futures and recorded observations. At decision step 𝑡 the world model of FastWAM-IDM imagines the next 32 control steps as nine frames at a stride of four. Its VAE encodes these frames into three latent frames. The first latent frame encodes the current observation and stays clean, and the other two form the imagined future 𝐹 𝑡 . The robot executes the first 10 actions of the decoded chunk before the next decision. 
+
+(a) Training target of the world model. Both variants start from the base model and train for one round on the same rollouts. Both variants train the LoRA adapters of the world model for 1,200 steps at the same learning rate. The recorded-observation variant trains the world model on the frames recorded at steps 
+
+𝑡 + 4 to 𝑡 + 32 and encodes them with the same VAE. The imagined-future variant trains the world model on the futures imagined in the same rollouts. 
+
+(b) Updated module and success label. All variants start from the base model and follow the rounds of SIP with the hyperparameters in Table 5. Each round collects 5,120 rollouts as described in Sec. A and trains only on these rollouts. The world-model variant with the success label is SIP. The action-expert variant keeps the world model at its released weights and trains LoRA adapters of the action expert with its flow-matching loss on the action chunks decoded in the successful rollouts. Each chunk is conditioned on 
+
+Φ0 of the future imagined at the same decision and weighted by Eq. (13) of the main paper. The variant with both modules adds this action loss to Eq. (16) of the main paper and sums the two losses on the same sampled decisions in every optimization step. The representation pathway Φ0 stays frozen in every variant. Without the success label the measure b𝑞 𝑘 in Eq. (14) of the main paper includes every rollout of a task with the same task, rollout, and decision weights. 
+
+(c) Sampling temperature. Both modules generate by integrating their flow from Gaussian noise 𝜖 in 10 denoising steps. A temperature 𝑇 starts this integration from 𝑇𝜖 and leaves the sampler unchanged otherwise. The World model column applies 𝑇 to the noise of the world model, and the Both modules column applies it to the noise of both modules. All temperature rows evaluate the base model without training. 
+
+Diversity. Div. measures the diversity of the imagined futures on 200 LIBERO-Plus contexts at the first decision of a rollout. The world model imagines eight futures for each context from eight fixed initial                                         
+
+> 16 Table 6. Sampling temperature of the base model against SIP on FastWAM-IDM. The base model samples at temperature 𝑇 without training, and both columns report LIBERO-Plus success rates. The last row is SIP after 12 rounds, and Div. is defined in Sec. B.
+> 𝑇 Div. World model Both modules 1.0 (base model) 1.00 76.08 76.08 0.90.93 75.45 75.85 0.80.87 75.92 76.08 0.70.80 75.79 76.05 0.60.72 76.15 76.42 0.50.64 75.96 76.01 0.40.57 74.52 74.77 0.30.50 72.71 72.82 0.20.43 70.03 69.97
+> 𝑇 ∗=0.14 0.34 65.78 65.89 SIP 0.34 80.15
+
+noises. We compute the RMS distance over the two imagined latent frames for each of the 28 pairs of futures and average it over the pairs and the contexts. Div. is this average divided by its value for the base model at 𝑇 = 1. The temperature 𝑇 ∗ = 0.138 matches the Div. of SIP by interpolation, and we evaluate it at 𝑇 = 0.14. 
+
+# C Additional Analyses 
+
+Lower sampling temperatures do not reproduce SIP. SIP reduces Div. to 0.34 and raises the LIBERO-Plus success rate of FastWAM-IDM from 76.08% to 80.15%. Table 6 tests whether a lower sampling temperature of the base model reaches the same result. It extends Table 3(c) of the main paper to 𝑇 = 0.4, 0.3, and 0 .2. The best temperature reaches 76.42% and stays 3.73 points below SIP. Below 𝑇 = 0.5 the success rate decreases monotonically. At the Div. of SIP the base model reaches 65.78% and falls 14.37 points below SIP. The three largest drops at 𝑇 ∗ in the World model column are 15.87 points under sensor noise, 15.45 points under camera viewpoints, and 13.74 points under lighting. On FastWAM-IDM SIP has its three largest gains on the same perturbation types in Table 1 of the main paper. Reducing diversity alone therefore lowers robustness where SIP raises it. SIP improves task success by changing which futures the world model imagines. 
+
+# D Real-World Experiment Details 
+
+Platform. The AgileX PiPER platform has two PiPER arms with grippers, one third-person RealSense D435i camera, and two wrist RealSense D435i cameras. We collect 100 demonstrations per task by leader-follower teleoperation. The policy runs at 30 Hz. 
+
+Tasks. Figure 7 shows one demonstration of each task with its instruction. Table 7 lists the success criterion of each task.      
+
+> Table 7. Success criteria of the real-world tasks. Task Success criterion
+> Nest Dolls All dolls are nested inside the largest doll. Fold Towel The towel is folded three times and lies flat. Sweep Trash Both pieces of crumpled paper are in the dustpan. Scrub Cup The cup is scrubbed and stands upside down on the drying rack.
+
+Policies. Long-WAM, FastWAM-IDM, 𝜋 0, and 𝜋 0.5 are each fine-tuned into one policy per task on the 100 
+
+> 17 Nest Dolls : Nest the Russian dolls from smallest to largest by placing each smaller doll inside the next larger one, repeating until all dolls are nested securely inside the largest doll.
+> Fold Towel : With one gripper at each end of a long towel edge, lift and fold the towel in the short-edge, long-edge, then short-edge directions, and finally align and smooth it flat.
+> Sweep Trash : Use one gripper to grasp and hold the dustpan, while the other grasps the brush and sweeps both pieces of crumpled paper into the dustpan.
+> Scrub Cup : Hold and lift the cup with one gripper while the other cleans its interior with the bottle brush, return the brush, then place the cup upside down on the drying rack.
+
+Figure 7. Demonstrations of the real-world tasks on the AgileX PiPER platform. We show one demonstration of each task with its instruction. 
+
+demonstrations of that task. FastWAM-IDM is pretrained on 100 hours of PiPER data from RoboCOIN before this fine-tuning. 
+
+Success labels. The operator checks the success criterion at the end of each rollout and records one binary success label. 
+
+Post-training. SIP runs for one round on Long-WAM and on FastWAM-IDM. The round collects 20 rollouts per task in the standard setting. SIP post-trains the policy of each task on the rollouts of that task. SIP fits the world model to the futures imagined in the successful rollouts and keeps the action expert frozen. SIP uses the hyperparameters in Table 5. 
+
+Evaluation. Each policy is evaluated with 20 trials on its task in the standard setting and with another 20 trials under each of the three perturbed conditions. Object perturbations replace the task objects with unseen objects of a different color or shape and add unseen objects that are not part of the task. Dynamic colored lighting illuminates the scene with a colored light that changes during the rollout. Out-of-distribution placements put the objects at positions outside the range of the demonstrations. Figure 8 shows one evaluation scene of each task in each condition. 
+
+18 Standard Object Perturbations Dynamic Colored Lighting Out-of-Distribution Placements Nest Dolls Fold Towel Sweep Trash Scrub Cup Figure 8. Evaluation conditions of the real-world tasks. Each row shows one task in the standard setting and under the three perturbed conditions. The out-of-distribution placements of Fold Towel include a wrinkled towel and two rotated towels. 
+
+Results. Table 8 lists the success rates behind Figure 5 of the main paper. The error bars in that figure denote the standard error over the 20 trials of each task. The error bar of each average combines the standard errors of the four tasks. 
+
+# E Derivations 
+
+This section derives the rollout score in Eq. (8), the success-weighted score identity in Eq. (11), a lower bound on the change of the success probability, and the gain in Eq. (17) of the main paper. 
+
+Rollout score. The factorization in Eq. (7) contains three kinds of factors. The initial-context distribution 
+
+𝜌 𝑔 and the environment transition T do not depend on the model. The action expert uses the frozen parameters 𝜃 0, and the world-model backbone computes its input Φ0 (𝑐 𝑡 , 𝐹 𝑡 ) with the adapters disabled. The action-expert factors therefore do not depend on 𝜓 for a given rollout. Only the factors 𝑝 𝜓 (𝐹 𝑡 | 𝑐 𝑡 )
+
+depend on 𝜓 , and taking the gradient of the logarithm of Eq. (7) gives Eq. (8). 
+
+Success-weighted score identity. The success probability of task 𝑔 is the probability mass of its successful rollouts 
+
+𝐽 𝑔 (𝜓 ) =
+
+∫
+
+P𝜓 (𝜏 | 𝑔 ) 𝑦 (𝜏 ) d𝜏. (18) The success label 𝑦 (𝜏 ) does not depend on 𝜓 , so differentiating under the integral with ∇𝜓 P𝜓 =
+
+P𝜓 ∇𝜓 log P𝜓 gives 
+
+∇𝜓 𝐽 𝑔 (𝜓 ) =
+
+∫
+
+P𝜓 (𝜏 | 𝑔 ) 𝑦 (𝜏 ) ∇ 𝜓 log P𝜓 (𝜏 | 𝑔 ) d𝜏 
+
+= 𝐽 𝑔 (𝜓 ) E𝜏 ∼𝑞 𝜓,𝑔 
+
+∇𝜓 log P𝜓 (𝜏 | 𝑔 ),
+
+(19) where the second line uses the definition of 𝑞 𝜓,𝑔 in Eq. (10). Dividing by 𝐽 𝑔 (𝜓 ) and inserting the rollout score in Eq. (8) gives Eq. (11). The gradient of the task-balanced objective in Eq. (9) is the mean of these 
+
+19 Table 8. Real-world success rates (%) on the AgileX PiPER platform. Each entry is the success rate over 20 trials, and Average is the mean over the four tasks. Nest Dolls Fold Towel Sweep Trash Scrub Cup Average 
+
+Standard 
+
+𝜋 0 30 85 55 70 60.00 
+
+𝜋 0.5 65 80 60 95 75.00 Long-WAM 55 85 65 50 63.75 + SIP 65 95 80 100 85.00 FastWAM-IDM 0 45 100 0 36.25 + SIP 0 85 100 0 46.25 
+
+Object perturbations 
+
+𝜋 0 0 60 45 60 41.25 
+
+𝜋 0.5 35 50 50 65 50.00 Long-WAM 45 25 70 50 47.50 + SIP 50 70 80 85 71.25 FastWAM-IDM 0 35 90 0 31.25 + SIP 0 65 100 0 41.25 
+
+Dynamic colored lighting 
+
+𝜋 0 30 85 70 65 62.50 
+
+𝜋 0.5 25 70 90 55 60.00 Long-WAM 50 25 40 45 40.00 + SIP 60 95 60 95 77.50 FastWAM-IDM 0 35 100 0 33.75 + SIP 0 80 100 0 45.00 
+
+Out-of-distribution placements 
+
+𝜋 0 20 50 40 25 33.75 
+
+𝜋 0.5 20 55 40 30 36.25 Long-WAM 50 45 55 50 50.00 + SIP 55 65 75 80 68.75 FastWAM-IDM 0 35 90 0 31.25 + SIP 0 55 100 0 38.75 
+
+gradients over the tasks 
+
+∇𝜓 𝐽 bal (𝜓 ) = 1
+
+𝐺 
+
+> 𝐺
+
+∑︁ 
+
+> 𝑔 =1
+
+∇𝜓 log 𝐽 𝑔 (𝜓 ). (20) Every task therefore contributes its successful rollouts with the same total weight, and Eq. (13) implements this with the factor 1 /𝐺 + 
+
+> 𝑘
+
+.
+
+Lower bound on the success probability. Equation (11) gives the gradient at 𝜓 , and the same quantities bound the change of the success probability for any update. Let 𝜓 𝑘 denote the current parameters and 𝜓 
+
+any other parameters whose world model has the same support. Writing Eq. (18) as an expectation over 
+
+𝑞 𝜓 𝑘 ,𝑔 gives 
+
+𝐽 𝑔 (𝜓 )
+
+𝐽 𝑔 (𝜓 𝑘 ) = E𝜏 ∼𝑞 𝜓 𝑘 ,𝑔 
+
+ P𝜓 (𝜏 | 𝑔 )
+
+P𝜓 𝑘 (𝜏 | 𝑔 )
+
+
+
+. (21) 
+
+20 Taking the logarithm and applying Jensen’s inequality gives log 𝐽 𝑔 (𝜓 )
+
+𝐽 𝑔 (𝜓 𝑘 ) ≥ E𝜏 ∼𝑞 𝜓 𝑘 ,𝑔 
+
+
+
+log P𝜓 (𝜏 | 𝑔 )
+
+P𝜓 𝑘 (𝜏 | 𝑔 )
+
+
+
+= E𝜏 ∼𝑞 𝜓 𝑘 ,𝑔 
+
+h 𝑇 −1∑︁ 
+
+> 𝑡 =0
+
+log 𝑝 𝜓 (𝐹 𝑡 | 𝑐 𝑡 )
+
+𝑝 𝜓 𝑘 (𝐹 𝑡 | 𝑐 𝑡 )
+
+i
+
+,
+
+(22) where the second line uses the factorization in Eq. (7), in which only the world-model factors depend on the parameters. The right-hand side is the increase in the expected log-likelihood of the futures imagined in the successful rollouts of 𝜋 𝑘 . Any update that increases this log-likelihood therefore increases the success probability of task 𝑔 . The bound is tight at 𝜓 = 𝜓 𝑘 , and its gradient there equals the right-hand side of Eq. (11). Averaging Eq. (22) over the tasks gives the same bound for 𝐽 bal . The successful rollouts in R𝑘,𝑔 are samples from 𝑞 𝜓 𝑘 ,𝑔 , so they estimate the right-hand side. SIP fits the futures imagined in these rollouts with the native flow-matching objective of the world model and the weights in Eq. (13). 
+
+Gain at a single context. We derive Eq. (17) for a policy context 𝑐 at round 𝑘 . The world model imagines 
+
+𝐹 ∼ 𝑝 𝜓 𝑘 (· | 𝑐 ), and the rollout then succeeds with probability 𝑠 𝑘 (𝑐, 𝐹 ) by Eq. (6). Bayes’ rule gives the distribution of the futures imagined at 𝑐 in successful rollouts 
+
+𝑞 + 
+
+> 𝑘
+
+(𝐹 | 𝑐 ) = P(𝐹 | 𝑐, 𝑦 = 1)
+
+= 𝑝 𝜓 𝑘 (𝐹 | 𝑐 ) 𝑠 𝑘 (𝑐, 𝐹 )
+
+¯𝑠 𝑘 (𝑐 ) , (23) where ¯ 𝑠 𝑘 (𝑐 ) = E𝐹 ∼ 𝑝 𝜓 𝑘 (· | 𝑐 ) [𝑠 𝑘 (𝑐, 𝐹 )] is the normalizer. The expected executability under this distribution is 
+
+E𝑞 + 
+
+> 𝑘
+
+[𝑠 𝑘 ] =
+
+∫ 𝑝 𝜓 𝑘 (𝐹 | 𝑐 ) 𝑠 𝑘 (𝑐, 𝐹 )2
+
+¯𝑠 𝑘 (𝑐 ) d𝐹 
+
+= E𝑝 𝜓 𝑘 
+
+𝑠 2
+
+> 𝑘
+
+
+
+¯𝑠 𝑘 (𝑐 ) .
+
+(24) Subtracting ¯ 𝑠 𝑘 (𝑐 ) and using Var 𝑝 𝜓 𝑘 [𝑠 𝑘 ] = E𝑝 𝜓 𝑘 [𝑠 2 
+
+> 𝑘
+
+] − ¯𝑠 𝑘 (𝑐 )2 gives Eq. (17). The gain is zero only when all futures imagined at 𝑐 have the same executability. 
+
+Partial update. SIP takes a fixed number of optimization steps in each round, so we also consider a partial update toward the target. We model this update by the mixture 𝑝 𝜆 = (1 − 𝜆 ) 𝑝 𝜓 𝑘 (· | 𝑐 ) + 𝜆 𝑞 + 
+
+> 𝑘
+
+(· | 𝑐 ) with 
+
+𝜆 ∈ [ 0, 1]. The expected executability is linear in 𝜆 
+
+E𝑝 𝜆 [𝑠 𝑘 ] − ¯𝑠 𝑘 (𝑐 ) = 𝜆 Var 𝑝 𝜓 𝑘 [𝑠 𝑘 ]
+
+¯𝑠 𝑘 (𝑐 ) . (25) A partial update with any 𝜆 > 0 therefore obtains the fraction 𝜆 of the full gain. 
+
+All contexts. Equation (17) considers a change of the distribution of imagined futures at one context, and all later decisions still follow 𝜋 𝑘 . The policy improvement theorem extends this result to a change at every context. Both the theorem and Eq. (7) treat the policy context as the state of the environment. We view the imagined future as the action of 𝜋 𝑘 , so 𝑠 𝑘 (𝑐, 𝐹 ) is its action value and ¯ 𝑠 𝑘 (𝑐 ) is its state value. Equation (17) shows that the expected action value under the target is at least the state value at every context. Therefore, the policy that imagines from the target at every context succeeds from every context with probability at least that of 𝜋 𝑘 .
+
+21
